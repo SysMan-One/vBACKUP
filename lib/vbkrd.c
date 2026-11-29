@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRD"
-#define	__IDENT__	"X01-23"
-#define	__REV__		"1.23.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -31,6 +31,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		Batch mode: a slot gets its buffer at its first record even when that
+**		record is empty - memcpy() was given its null buffer (UBSan), and the
+**		record was handed out with no body, unlike one at a time (TheWorks
+**		48-103).
 **
 **	X01-23		 7-OCT-2026	RRL
 **		VBK$RD_NEXT in two layers: S_VBK$RAW reads a record as it lies there,
@@ -1946,7 +1952,8 @@ int		l_status;
 		a_rs	= 0;
 		l_have	= l_r.cut ? l_r.got : l_r.len;
 
-		if ( l_have > l_s->rawsz )
+		/* An empty record too gets a buffer: its body is never a null pointer, as one at a time */
+		if ( (l_have > l_s->rawsz) || !l_s->raw )
 			{
 			uint8_t *	l_p;
 

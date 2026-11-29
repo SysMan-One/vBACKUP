@@ -1,6 +1,6 @@
 #define	__MODULE__	"UNITS"
-#define	__IDENT__	"X01-25"
-#define	__REV__		"1.25.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -26,6 +26,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		Batch mode over the synthetic saveset, its empty records (the first
+**		among them) included: each comes with a body, as one at a time
+**		(TheWorks 48-103).
 **
 **	X01-25		27-OCT-2026	CLD
 **		The scratch directory is made with all its parents, and a directory
@@ -104,6 +109,7 @@ static	VBK$LOC	s_loc [UNITS$K_NREC];
 static	int	s_ev [8];
 static	VBK$KEYS	s_keys;			/* s_write encrypts with them when S_CRYPT is set */
 static	int	s_crypt;
+static	uint32_t	s_nullbody;		/* Records S_BREAD got with no body		*/
 static	uint8_t		s_salt [VBK$K_SALTSZ];
 static	const char *	s_pass = "units passphrase";
 
@@ -645,6 +651,9 @@ uint16_t	l_type;
 	while ( (l_n < a_max) && (1 & vbk$rd_next(&l_r, &l_type, &l_body, &l_len, NULL)) )
 		{
 		uint32_t	l_c = l_type | (l_r.resync << 8) | (l_r.insolid << 9);
+
+		if ( !l_body )
+			s_nullbody++;
 
 		if ( ((l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ))
 			&& (STS$K_SUCCESS == vbk$data_get(l_type, l_body, l_len, l_zb, &l_fno, &l_off, &l_data, &l_dn)) )
@@ -1582,6 +1591,20 @@ char		l_spec [1100];
 		}
 
 	$CHECK(!l_bad, "%u of 3 savesets read otherwise in batches", l_bad);
+	}
+
+	s_begin("Batch mode: the empty records, the first among them, come with a body, as one at a time");
+	{
+	static	uint32_t	l_d1 [4096], l_d2 [4096];
+	uint32_t	l_n1, l_n2;
+
+	s_nullbody = 0;
+	l_n1 = s_bread("one.bck", 0, l_d1, 4096);
+	l_n2 = s_bread("one.bck", 1, l_d2, 4096);
+
+	$CHECK((l_n1 == UNITS$K_NREC) && (l_n2 == l_n1) && !memcmp(l_d1, l_d2, l_n1 * sizeof(l_d1 [0])),
+		"%u records one at a time, %u in batches, of %u", l_n1, l_n2, UNITS$K_NREC);
+	$CHECK(!s_nullbody, "%u records with no body", s_nullbody);
 	}
 
 	if ( s_tap )

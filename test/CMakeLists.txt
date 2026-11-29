@@ -8,6 +8,8 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-23 : PRESTRESS, the read-ahead under stress (TheWorks 48-102).
+#
 #		29-NOV-2026	RRL	X-22 : SCAN, lib/vbkscn.c against the code it replaced.
 #
 #		27-OCT-2026	CLD	X-21 : The scratch trees under VBACKUP_TESTDIR: TMPDIR at the
@@ -191,3 +193,10 @@ add_test(NAME plugins
 add_executable(scan scan.c)
 target_link_libraries(scan PRIVATE vbkcore vbackup_options)
 add_test(NAME scan COMMAND scan)
+
+#	PRESTRESS: src/vbkpre.c, files passed while the workers read them and their directory given
+#	back at once; a block of it written after its free fails the test (TheWorks 48-102)
+add_executable(prestress prestress.c)
+target_include_directories(prestress PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(prestress PRIVATE vbkcore vbackup_options)
+add_test(NAME prestress COMMAND prestress ${VBACKUP_TESTDIR}/prestress.d)
