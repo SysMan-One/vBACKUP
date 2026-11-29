@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKSAV"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -32,6 +32,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBK$SAVE that stops early - no memory, no spool, /PHYSICAL refused,
+**		the saveset not opened or not written (/dev/full, node::file) - lets
+**		go its buffers, its SUMMARY, the hard link table, the spool and the
+**		/RECORD table by S_VBK$SAVFAIL, as a complete save does (LeakSanitizer,
+**		TheWorks todo of 29-NOV-2026).
 **
 **	X01-22		 7-OCT-2026	RRL
 **		Groups of 256 KB (VBK$K_SOLIDGRP).
@@ -1603,6 +1610,54 @@ int		l_status;
 
 
 /*
+**  A save that stops before its saveset is complete: what a complete one
+**  lets go at its end is let go here too.  The saveset itself is left as
+**  VBK$WRT_ABORT left it.  Any of the arguments may still be empty.  PEND
+**  is not touched, as at the end of a complete save: the ring may have
+**  been given its LOC (S_VBK$FILELOC).
+*/
+static	int	s_vbk$savfail	(
+		VBK$SAVE *	a_sav,
+		char		(*a_base) [VBACKUP$K_SZ_PATH],
+		VBK$TLVB *	a_sum,
+		VBK$TLVB *	a_trl,
+		VBK$TLVB *	a_vhdr
+			)
+{
+	vbk$tlv_free(a_sum);
+	vbk$tlv_free(a_trl);
+	vbk$tlv_free(a_vhdr);
+	free(a_base);
+
+	if ( !a_sav )
+		return	STS$K_FATAL;
+
+	vbk$crp_wipe(&a_sav->keys, sizeof(a_sav->keys));
+	vbk$tlv_free(&a_sav->xbuf);
+	vbk$tlv_free(&a_sav->cat);
+	vbk$tlv_free(&a_sav->rec);
+
+	for ( unsigned i = 0; i < VBK$K_HLHASH; i++ )
+		for ( VBK$HLINK *l_e = a_sav->hlink [i], *l_n; l_e; l_e = l_n )
+			{
+			l_n	= l_e->next;
+			free(l_e);
+			}
+
+	if ( a_sav->spool )
+		fclose(a_sav->spool);
+
+	vbk$hash_free(&a_sav->record, 1);
+	free(a_sav->iobuf);
+	free(a_sav->zbuf);
+	free(a_sav->zcheck);
+	free(a_sav);
+
+	return	STS$K_FATAL;
+}
+
+
+/*
 **++
 **  FUNCTIONAL DESCRIPTION:
 **
@@ -1625,7 +1680,7 @@ int		l_verified = 0;
 VBK$SAVE *	l_sav;
 VBK$TLVB	l_sum = {0}, l_trl = {0}, l_vhdr = {0};
 VBK$LOC		l_catloc = {0};
-char		(*l_base) [VBACKUP$K_SZ_PATH];
+char		(*l_base) [VBACKUP$K_SZ_PATH] = NULL;
 uint64_t	l_nblocks;
 uint32_t	l_nvols;
 int		l_status = STS$K_SUCCESS;
@@ -1633,12 +1688,12 @@ int		l_status = STS$K_SUCCESS;
 	if ( !(l_sav = calloc(1, sizeof(*l_sav))) || !(l_base = calloc(a_opts->ninput, VBACKUP$K_SZ_PATH))
 		|| !(l_sav->iobuf = malloc(VBK$K_DATAHDR + VBACKUP$K_IOBUF))
 		|| (a_opts->compress && (!(l_sav->zbuf = malloc(VBK$K_DATAZHDR + VBK$LZ4_BOUND(VBACKUP$K_IOBUF))) || !(l_sav->zcheck = malloc(VBACKUP$K_IOBUF)))) )
-		return	$VBKMSG(VBACKUP$_NOMEM, errno, strerror(errno)), STS$K_FATAL;
+		return	$VBKMSG(VBACKUP$_NOMEM, errno, strerror(errno)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	l_sav->opts	= a_opts;
 
 	if ( !(l_sav->spool = tmpfile()) )
-		return	$VBKMSG(VBACKUP$_OPENOUT, "the catalog spool", errno, strerror(errno)), STS$K_FATAL;
+		return	$VBKMSG(VBACKUP$_OPENOUT, "the catalog spool", errno, strerror(errno)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	/* The bases go into the SUMMARY, so they are worked out before anything is written */
 	for ( unsigned i = 0; i < a_opts->ninput; i++ )
@@ -1646,7 +1701,7 @@ int		l_status = STS$K_SUCCESS;
 
 	/* /PHYSICAL: the device is checked and opened first - its size goes into the SUMMARY too */
 	if ( a_opts->physical && !(1 & vbk$phy_open(a_opts, a_opts->input [0])) )
-		return	STS$K_FATAL;
+		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	/*
 	**  /ENCRYPT: the passphrase - asked twice - the SALT of this saveset,
@@ -1659,10 +1714,10 @@ int		l_status = STS$K_SUCCESS;
 		size_t		l_plen;
 
 		if ( !(1 & vbk$key_get(a_opts, a_opts->output, 1, &l_pass, &l_plen)) )
-			return	STS$K_FATAL;
+			return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 		if ( !(1 & vbk$os_random(l_sav->salt, sizeof(l_sav->salt))) )
-			return	$VBKMSG(VBACKUP$_OPENOUT, "getrandom", errno, strerror(errno)), STS$K_FATAL;
+			return	$VBKMSG(VBACKUP$_OPENOUT, "getrandom", errno, strerror(errno)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 		l_sav->kdfiter	= vbk$key_iter();
 		vbk$crp_derive(&l_sav->keys, l_pass, l_plen, l_sav->salt, l_sav->kdfiter);
@@ -1671,7 +1726,7 @@ int		l_status = STS$K_SUCCESS;
 		}
 
 	if ( !(1 & s_vbk$summary(l_sav, &l_sum, l_base, a_opts->ninput)) )
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	if ( l_sav->crypt )
 		{
@@ -1687,7 +1742,7 @@ int		l_status = STS$K_SUCCESS;
 		l_ok &= s_vbk$crypttags(l_sav, &l_vhdr);
 
 		if ( !l_ok )
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 		}
 
 	l_sav->wctx.parity	= a_opts->parity;
@@ -1700,7 +1755,7 @@ int		l_status = STS$K_SUCCESS;
 				(a_opts->replace ? VBK$M_WRT_REPLACE : 0) | (a_opts->nopipe ? VBK$M_WRT_SYNC : 0),
 				l_sav->crypt ? l_vhdr.buf : l_sum.buf, l_sav->crypt ? l_vhdr.len : l_sum.len)) )
 		return	$VBKMSG(VBACKUP$_OPENOUT, l_sav->wctx.volspec[0] ? l_sav->wctx.volspec : a_opts->output,
-				l_sav->wctx.err, strerror(l_sav->wctx.err)), STS$K_FATAL;
+				l_sav->wctx.err, strerror(l_sav->wctx.err)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	if ( !(1 & vbk$wrt_record(&l_sav->wctx, VBK$K_RT_SUMMARY, l_sum.buf, l_sum.len, NULL)) )
 		s_vbk$wrterr(l_sav);
@@ -1755,7 +1810,7 @@ int		l_status = STS$K_SUCCESS;
 		vbk$wrt_abort(&l_sav->wctx);
 		$VBKMSG(VBACKUP$_FATALSAVE, a_opts->output);
 
-		return	STS$K_FATAL;
+		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 		}
 
 	if ( !(1 & s_vbk$catalog(l_sav, &l_catloc)) )
@@ -1763,7 +1818,7 @@ int		l_status = STS$K_SUCCESS;
 		vbk$wrt_abort(&l_sav->wctx);
 		$VBKMSG(VBACKUP$_FATALSAVE, a_opts->output);
 
-		return	STS$K_FATAL;
+		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 		}
 
 	vbk$tlv_reset(&l_sav->rec);
@@ -1778,7 +1833,7 @@ int		l_status = STS$K_SUCCESS;
 		vbk$wrt_abort(&l_sav->wctx);
 		$VBKMSG(VBACKUP$_FATALSAVE, a_opts->output);
 
-		return	STS$K_FATAL;
+		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 		}
 
 	vbk$tlv_u64(&l_trl, VBK$K_TAG_NFILES, l_sav->nfiles);
@@ -1796,7 +1851,7 @@ int		l_status = STS$K_SUCCESS;
 		s_vbk$wrterr(l_sav);
 		$VBKMSG(VBACKUP$_FATALSAVE, a_opts->output);
 
-		return	STS$K_FATAL;
+		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 		}
 
 	/* Always: a command says what it did, not only under /LOG */

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRD"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -31,6 +31,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$RD_OPEN that fails lets go what it has allocated - the table of
+**		the volumes, the SUMMARY, and with the volumes open the TRAILER and
+**		the descriptors (by VBK$RD_CLOSE): its callers do not close a context
+**		that did not open (LeakSanitizer, TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		Batch mode: a slot gets its buffer at its first record even when that
@@ -346,6 +352,29 @@ VBK$RVOL *	l_vol = &a_ctx->vols [a_volno - 1];
 
 
 /*
+**  VBK$RD_OPEN gives up before the volumes are open: what it has allocated
+**  so far goes - nothing is left for the caller to release.  The descriptor
+**  is the caller's business, closed or left as the path needs.
+*/
+static	int	s_vbk$openfail	(
+		VBK$RCTX *	a_ctx,
+		uint8_t *	a_blk,
+		int		a_status
+			)
+{
+	free(a_blk);
+	free(a_ctx->vols);
+	free(a_ctx->summary);
+
+	a_ctx->vols	= NULL;
+	a_ctx->summary	= NULL;
+	a_ctx->sumlen	= 0;
+
+	return	a_status;
+}
+
+
+/*
 **++
 **  FUNCTIONAL DESCRIPTION:
 **
@@ -361,6 +390,8 @@ VBK$RVOL *	l_vol = &a_ctx->vols [a_volno - 1];
 **
 **  IMPLICIT INPUTS/OUTPUTS:
 **	Allocates the buffers of the context; VBK$RD_CLOSE releases them.
+**	On a failure nothing is left allocated (VBK$RD_CLOSE is harmless
+**	then, and not needed).
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- the saveset is open and positioned at its start;
@@ -416,7 +447,7 @@ int		l_fd, l_isreg = 0;
 		{
 		vbk$os_close(l_fd);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, NULL, STS$K_WARN);
 		}
 
 	a_ctx->bsize	= l_bhdr.bsize;
@@ -425,10 +456,9 @@ int		l_fd, l_isreg = 0;
 	if ( (!a_ctx->vols && !(a_ctx->vols = calloc(VBK$K_MAXVOL, sizeof(VBK$RVOL)))) || !(l_blk = malloc(a_ctx->bsize)) )
 		{
 		vbk$os_close(l_fd);
-		free(l_blk);
 		a_ctx->err	= ENOMEM;
 
-		return	STS$K_FATAL;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_FATAL);
 		}
 
 	for ( uint32_t i = 0; i < VBK$K_MAXVOL; i++ )
@@ -445,17 +475,15 @@ int		l_fd, l_isreg = 0;
 		if ( !(1 & vbk$blk_check(l_blk, a_ctx->bsize, NULL, &l_bhdr)) || (l_bhdr.type != VBK$K_BT_VHDR) || (l_bhdr.volno != 1) )
 			{
 			a_ctx->vols [0].fd = -1;
-			free(l_blk);
 
-			return	STS$K_WARN;
+			return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 			}
 		}
 	else if ( !(1 & s_vbk$vhdr(a_ctx, l_fd, 1, l_blk, &l_bhdr)) )
 		{
 		vbk$os_close(l_fd);
-		free(l_blk);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
 
 	memcpy(a_ctx->ssuuid, l_bhdr.ssuuid, VBK$K_UUIDSZ);
@@ -467,9 +495,8 @@ int		l_fd, l_isreg = 0;
 		|| !(a_ctx->summary = malloc(l_reclen + 1)) )
 		{
 		vbk$os_close(l_fd);
-		free(l_blk);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
 
 	memcpy(a_ctx->summary, l_blk + VBK$K_HDRSZ + VBK$K_RECHDR, l_reclen);
@@ -521,10 +548,9 @@ int		l_fd, l_isreg = 0;
 		|| (l_nsalt != VBK$K_SALTSZ) || (l_ncheck != VBK$K_KEYSZ)) )
 		{
 		vbk$os_close(l_fd);
-		free(l_blk);
 		a_ctx->err	= ENOTSUP;
 
-		return	STS$K_ERROR;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_ERROR);
 		}
 	}
 
@@ -541,9 +567,8 @@ int		l_fd, l_isreg = 0;
 	if ( a_ctx->grpsz > VBK$K_MAXGRP )
 		{
 		vbk$os_close(l_fd);
-		free(l_blk);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
 
 	/* A stream has no size: its end is where its TRAILER comes, or where it stops */
@@ -608,8 +633,10 @@ int		l_fd, l_isreg = 0;
 
 	a_ctx->recsz	= VBK$K_RECINI;
 
+	/* The volumes are open by now, the TRAILER may be in hand: all of it goes, as by VBK$RD_CLOSE */
 	if ( !(a_ctx->gbuf = vbk$os_balloc((size_t) (a_ctx->grpsz + a_ctx->parity) * a_ctx->bsize)) || !(a_ctx->rec = malloc(a_ctx->recsz)) )
 		{
+		vbk$rd_close(a_ctx);
 		a_ctx->err	= ENOMEM;
 
 		return	STS$K_FATAL;

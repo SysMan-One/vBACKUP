@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -87,6 +87,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The table of the names freed on the way out by the usage, by a saveset
+**		that does not open and by a wrong passphrase too (LeakSanitizer,
+**		TheWorks todo of 29-NOV-2026).
 **
 **	X01-22		 7-OCT-2026	RRL
 **		x and t: the catalog always set against the FILE records met, not only
@@ -2656,7 +2661,11 @@ const char *	l_keyfile = NULL;
 		}
 
 	if ( ((l_op == 'p') && (l_nnames != 1)) || (((l_op == 'l') || (l_op == 't')) && l_nnames) )
+		{
+		free(l_names);
+
 		return	s_vbkx$usage();
+		}
 
 	/* A saveset of OpenVMS BACKUP: read by VBKVMS.C */
 	if ( s_vbkx$isvms(s_spec) )
@@ -2673,6 +2682,8 @@ const char *	l_keyfile = NULL;
 		if ( l_status == STS$K_WARN )
 			s_vbkx$msg("File: %s - is not a saveset", s_spec);
 		else	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_spec, l_rctx.err ? l_rctx.err : errno, strerror(l_rctx.err ? l_rctx.err : errno));
+
+		free(l_names);
 
 		return	2;
 		}
@@ -2695,6 +2706,7 @@ const char *	l_keyfile = NULL;
 		if ( l_status == STS$K_ERROR )
 			{
 			vbk$rd_close(&l_rctx);
+			free(l_names);
 
 			return	2;
 			}

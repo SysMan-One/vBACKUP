@@ -42,6 +42,12 @@
 **  MODIFICATION HISTORY:
 **
 **	X.01-26		29-NOV-2026	RRL
+**		What the command line allocates - the words of a parameter with
+**		qualifiers glued to it, node::file of a remote saveset - is kept
+**		in S_OWNED and freed when the command is over: MAIN is now a frame
+**		around S_VBK$MAIN.  A copy of a word that keeps no parameter is
+**		freed at once (LeakSanitizer, TheWorks todo of 29-NOV-2026).
+**
 **		/VOLUME_SIZE and /BY_OWNER (strings to the CLI) parsed by $SCAN_FAO
 **		of StarLet 1.9.1 (VBKSCN.C), not by strtoull()/strtoul(): a junk
 **		suffix, a sign, a blank and a size that does not fit 64 bits once
@@ -974,7 +980,27 @@ static	int	s_vbk$haswild	(
 }
 
 
-int	main	(
+/*
+**  What the parsing of the command line allocates and the command uses to
+**  its end: the copies of the words with qualifiers glued to them (one per
+**  parameter kept), their qualifiers (one per slot of L_ARGV), node::file
+**  of a saveset on another node.  Freed by MAIN when the command is over.
+*/
+static	char *	s_owned [2 + VBACKUP$K_MAXSPEC + 64 + 1];
+static	int	s_nowned;
+
+static	char *	s_vbk$own	(
+		char *		a_p
+			)
+{
+	if ( a_p && (s_nowned < (int) $ARRSZ(s_owned)) )
+		s_owned [s_nowned++] = a_p;
+
+	return	a_p;
+}
+
+
+static	int	s_vbk$main	(
 		int		a_argc,
 		char **		a_argv
 		)
@@ -1087,13 +1113,14 @@ size_t		l_cmdlen = 0;
 				l_e	= l_e ? l_e : l_p + strlen(l_p);
 
 				if ( l_argc < (int) $ARRSZ(l_argv) )
-					l_argv [l_argc++] = strndup(l_p, (size_t) (l_e - l_p));
+					l_argv [l_argc++] = s_vbk$own(strndup(l_p, (size_t) (l_e - l_p)));
 				}
 
 			l_w [l_cut] = '\0';
 
 			if ( l_cut && (l_wordcnt < (int) $ARRSZ(l_words)) )
-				l_words [l_wordcnt++] = l_w;
+				l_words [l_wordcnt++] = s_vbk$own(l_w);
+			else	free(l_w);
 
 			continue;
 			}
@@ -1186,7 +1213,7 @@ size_t		l_cmdlen = 0;
 		{
 		/* The journal names the saveset where it is: node::file */
 		vbk$strcpy(sizeof(l_opts.outnode), l_opts.outnode, l_opts.output);
-		l_routfile = strdup(l_routfile);
+		l_routfile = s_vbk$own(strdup(l_routfile));
 		vbk$strcpy(sizeof(l_opts.output), l_opts.output, "-");
 		}
 
@@ -1459,4 +1486,18 @@ size_t		l_cmdlen = 0;
 	__cli$cleanup(l_clictx);
 
 	return	vbk$exitcode();
+}
+
+
+int	main	(
+		int		a_argc,
+		char **		a_argv
+		)
+{
+int	l_rc = s_vbk$main(a_argc, a_argv);
+
+	for ( int i = 0; i < s_nowned; i++ )
+		free(s_owned [i]);
+
+	return	l_rc;
 }
