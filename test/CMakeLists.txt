@@ -8,6 +8,9 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-24 : NOMEM, an out-of-memory at every allocation of a save
+#					(TheWorks todo of 29-NOV-2026).
+#
 #		29-NOV-2026	RRL	X-23 : PRESTRESS, the read-ahead under stress (TheWorks 48-102).
 #
 #		29-NOV-2026	RRL	X-22 : SCAN, lib/vbkscn.c against the code it replaced.
@@ -200,3 +203,15 @@ add_executable(prestress prestress.c)
 target_include_directories(prestress PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(prestress PRIVATE vbkcore vbackup_options)
 add_test(NAME prestress COMMAND prestress ${VBACKUP_TESTDIR}/prestress.d)
+
+#	NOMEM: the N-th allocation of a save made to fail (test/nomem.c, by LD_PRELOAD), for every N - the
+#	save must fail and leave no saveset that passes for complete (TheWorks todo of 29-NOV-2026).
+#	Under AddressSanitizer the shim stands in front of its allocator: the paths of failure checked by it too.
+add_library(nomem MODULE nomem.c)
+target_link_libraries(nomem PRIVATE vbackup_options)
+add_test(NAME nomem
+	COMMAND ${CMAKE_COMMAND} -E env
+		VBACKUP=$<TARGET_FILE:vbackup>
+		NOMEM=$<TARGET_FILE:nomem>
+		SCRATCH=${VBACKUP_TESTDIR}/nomem.d
+		sh ${CMAKE_CURRENT_SOURCE_DIR}/nomem.sh)

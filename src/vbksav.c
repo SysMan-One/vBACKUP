@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKSAV"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -32,6 +32,31 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		An out-of-memory on the way of the save fails the save: S_VBK$NOMEM
+**		says NOMEM once and marks the saveset failed, so VBK$SAVE leaves it
+**		without a TRAILER (FATALSAVE) and returns STS$K_FATAL.  Before, a
+**		catalog entry, the hard link table, a FILE or FEND record body, a
+**		group of small files, the /RECORD table or a slot of the ring short
+**		of memory stopped the walk with STS$K_FATAL alone - taken for a
+**		QUIT to /CONFIRM: the saveset was closed as complete, its catalog
+**		short of the entries not yet spooled, a file whose FILE record was
+**		written without its entry, and the save could end with success.
+**		The same for a catalog spool that cannot be written.  A FATAL of
+**		the walk other than QUIT (S_VBK$ENTRY keeps QUIT apart) fails the
+**		save; so does a /PHYSICAL save that fails.  The FEND, END and
+**		TRAILER bodies are checked; a hard link not entered in the table
+**		is NOMEM, not a file saved again under its next name.  The ring
+**		short of memory returns STS$K_FATAL, said as NOMEM, not WRITERR;
+**		the writer or the catalog spool that cannot be had for want of
+**		memory is NOMEM, not OPENOUT.  VBK$SAV_OPEN returns STS$K_ERROR and
+**		STS$K_FATAL as it says, not the condition values of its messages:
+**		its NOMEM did not stop the save, and a file that could not be
+**		opened was not counted in NERRORS of END and TRAILER (TheWorks todo
+**		of 29-NOV-2026).  VBK$ATR_GET short of memory for the name of an
+**		owner (VBKATR) is NOMEM here too: a PRESENT entry, the attributes
+**		after the read, a /PHYSICAL device.
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		PEND, the catalog entry of a file whose FILE record went to the ring
@@ -190,7 +215,10 @@ typedef struct vbk_save_t
 	uint64_t	npresent;		/* Covered, not saved: PRESENT entries		*/
 	VBK$HASH	record;			/* /RECORD: absolute name -> VBK$FSTATE		*/
 	VBK$TIME	created;		/* Of the SUMMARY: the RECORDED of the journal	*/
-	int		failed;			/* The saveset itself could not be written	*/
+	int		failed;			/* The saveset cannot be complete: not written,	*/
+						/* ... or memory ran out (S_VBK$NOMEM)		*/
+	int		quit;			/* /CONFIRM answered QUIT: the walk stops, the	*/
+						/* ... saveset is closed as it is		*/
 
 	int		crypt;			/* /ENCRYPT (format.md 6.10)			*/
 	VBK$KEYS	keys;			/* ... the keys of this saveset			*/
@@ -251,34 +279,69 @@ static	int	s_vbk$wrterr	(
 
 
 /*
-**  Look a file up in the hard link table; not there - it is entered
-**  under <a_name> and NULL is returned
+**  Memory ran out on the way of the save: reported once, the saveset
+**  cannot be complete - the save is to stop and fail (FATALSAVE), not to
+**  close the saveset as it would after a QUIT
 */
-static	const char *	s_vbk$hlink	(
+static	int	s_vbk$nomem	(
+		VBK$SAVE *	a_sav
+			)
+{
+	if ( !a_sav->failed )
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+	a_sav->failed	= 1;
+
+	return	STS$K_FATAL;
+}
+
+
+/*
+**  A record not handed over: STS$K_FATAL - no memory (the ring, a group),
+**  else the saveset could not be written
+*/
+static	int	s_vbk$fail	(
+		VBK$SAVE *	a_sav,
+		int		a_status
+			)
+{
+	return	(a_status == STS$K_FATAL) ? s_vbk$nomem(a_sav) : s_vbk$wrterr(a_sav);
+}
+
+
+/*
+**  Look a file up in the hard link table: there - <a_first> receives the
+**  name it was saved under; not there - it is entered under <a_name> and
+**  <a_first> receives NULL.  STS$K_FATAL - no memory to enter it.
+*/
+static	int	s_vbk$hlink	(
 		VBK$SAVE *	a_sav,
 		uint64_t	a_dev,
 		uint64_t	a_ino,
-	const	char *		a_name
+	const	char *		a_name,
+	const	char **		a_first
 			)
 {
 unsigned	l_h = (unsigned) ((a_ino ^ (a_dev << 7)) % VBK$K_HLHASH);
 VBK$HLINK *	l_e;
 size_t		l_len = strlen(a_name);
 
+	*a_first	= NULL;
+
 	for ( l_e = a_sav->hlink [l_h]; l_e; l_e = l_e->next )
 		if ( (l_e->dev == a_dev) && (l_e->ino == a_ino) )
-			return	l_e->name;
+			return	*a_first = l_e->name, STS$K_SUCCESS;
 
-	if ( (l_e = malloc(sizeof(*l_e) + l_len + 1)) )
-		{
-		l_e->dev	= a_dev;
-		l_e->ino	= a_ino;
-		memcpy(l_e->name, a_name, l_len + 1);
-		l_e->next	= a_sav->hlink [l_h];
-		a_sav->hlink [l_h] = l_e;
-		}
+	if ( !(l_e = malloc(sizeof(*l_e) + l_len + 1)) )
+		return	STS$K_FATAL;
 
-	return	NULL;
+	l_e->dev	= a_dev;
+	l_e->ino	= a_ino;
+	memcpy(l_e->name, a_name, l_len + 1);
+	l_e->next	= a_sav->hlink [l_h];
+	a_sav->hlink [l_h] = l_e;
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -400,7 +463,8 @@ uint8_t		l_len [4];
 
 /*
 **  Spool the catalog entry of a file that has been saved: u32 length,
-**  then the TLV items
+**  then the TLV items.  Not spooled - no memory, the spool or the ring
+**  failed - the save has failed (SAV->FAILED) and STS$K_FATAL is returned.
 */
 static	int	s_vbk$catent	(
 		VBK$SAVE *	a_sav,
@@ -413,7 +477,7 @@ static	int	s_vbk$catent	(
 VBK$TLVB *	l_c = &a_sav->cat;
 uint8_t		l_len [4];
 uint32_t	l_locat = 0, l_solat = 0;
-int		l_ok = 1;
+int		l_ok = 1, l_status;
 
 	vbk$tlv_reset(l_c);
 
@@ -468,7 +532,7 @@ int		l_ok = 1;
 		}
 
 	if ( !l_ok )
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		return	s_vbk$nomem(a_sav);
 
 	/* A member of a group: the entry waits for the group to be written */
 	if ( a_sav->ingrp )
@@ -481,7 +545,7 @@ int		l_ok = 1;
 			uint32_t	l_max = l_g->maxmem ? (2 * l_g->maxmem) : 64;
 
 			if ( !(l_m = realloc(l_g->mem, l_max * sizeof(*l_m))) )
-				return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+				return	s_vbk$nomem(a_sav);
 
 			l_g->mem    = l_m;
 			l_g->maxmem = l_max;
@@ -490,7 +554,7 @@ int		l_ok = 1;
 		l_m	= &l_g->mem [l_g->nmem];
 
 		if ( !(l_m->buf = malloc(l_c->len)) )
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+			return	s_vbk$nomem(a_sav);
 
 		memcpy(l_m->buf, l_c->buf, l_c->len);
 		l_m->len	= l_c->len;
@@ -516,7 +580,7 @@ int		l_ok = 1;
 		if ( !l_ispend )
 			{
 			if ( !(l_pc = calloc(1, sizeof(VBK$PCAT))) )
-				return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+				return	s_vbk$nomem(a_sav);
 
 			if ( a_status != VBK$K_FS_PRESENT )
 				l_pc->loc = *a_loc;
@@ -527,7 +591,7 @@ int		l_ok = 1;
 			if ( !l_ispend )
 				free(l_pc);
 
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+			return	s_vbk$nomem(a_sav);
 			}
 
 		l_pc->sav	= a_sav;
@@ -537,12 +601,12 @@ int		l_ok = 1;
 		memcpy(l_pc->buf, l_c->buf, l_c->len);
 
 		/* Not taken: PEND stays the save's (VBK$SAVE lets it go after VBK$ZP_STOP), one of its own goes now */
-		if ( !(1 & vbk$zp_call(a_sav->zp, s_vbk$catcb, s_vbk$catdrop, l_pc)) )
+		if ( !(1 & (l_status = vbk$zp_call(a_sav->zp, s_vbk$catcb, s_vbk$catdrop, l_pc))) )
 			{
 			if ( !l_ispend )
 				s_vbk$catdrop(l_pc);
 
-			return	STS$K_ERROR;
+			return	s_vbk$fail(a_sav, l_status);
 			}
 
 		/* The ring's now */
@@ -557,7 +621,7 @@ int		l_ok = 1;
 	vbk$put32(l_len, l_c->len);
 
 	if ( (1 != fwrite(l_len, sizeof(l_len), 1, a_sav->spool)) || (1 != fwrite(l_c->buf, l_c->len, 1, a_sav->spool)) )
-		return	$VBKMSG(VBACKUP$_WRITERR, "the catalog spool", errno, strerror(errno));
+		return	$VBKMSG(VBACKUP$_WRITERR, "the catalog spool", errno, strerror(errno)), a_sav->failed = 1, STS$K_FATAL;
 
 	a_sav->nentries++;
 
@@ -593,7 +657,7 @@ uint32_t	l_need = a_grp->len + VBK$K_RECHDR + a_hlen + a_len;
 			l_cap	*= 2;
 
 		if ( !(l_p = realloc(a_grp->buf, l_cap)) )
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), a_grp->sav->failed = 1, STS$K_FATAL;
+			return	s_vbk$nomem(a_grp->sav);
 
 		a_grp->buf	= l_p;
 		a_grp->cap	= l_cap;
@@ -734,11 +798,11 @@ int		l_rc;
 
 	if ( a_sav->zp )
 		{
-		if ( !(1 & vbk$zp_solid(a_sav->zp, l_g->buf, l_g->len, s_vbk$gwrite, s_vbk$gdrop, l_g)) )
+		if ( !(1 & (l_rc = vbk$zp_solid(a_sav->zp, l_g->buf, l_g->len, s_vbk$gwrite, s_vbk$gdrop, l_g))) )
 			{
 			s_vbk$gfree(l_g);
 
-			return	s_vbk$wrterr(a_sav);
+			return	s_vbk$fail(a_sav, l_rc);
 			}
 
 		return	STS$K_SUCCESS;
@@ -755,7 +819,7 @@ int		l_rc;
 		free(l_chk);
 		s_vbk$gfree(l_g);
 
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		return	s_vbk$nomem(a_sav);
 		}
 
 	if ( STS$K_ERROR == (l_rc = vbk$data_pack(a_sav->opts->zlevel, l_g->buf, l_g->len, l_z, l_cap, &l_zlen, &l_codec, l_chk)) )
@@ -881,7 +945,8 @@ static	const uint8_t	l_zero [VBK$K_PHYPIECE];
 **	STS$K_SUCCESS	- saved;
 **	STS$K_ERROR	- a read failed and has been reported, the rest of
 **			  the file is not in the saveset;
-**	STS$K_FATAL	- the saveset could not be written.
+**	STS$K_FATAL	- the saveset could not be written, or memory ran out:
+**			  the save has failed.
 **--
 */
 static	int	s_vbk$data	(
@@ -899,7 +964,7 @@ off_t		l_beg, l_end, l_off;
 ssize_t		l_n;
 uint32_t	l_crc = 0;
 size_t		l_want;
-int		l_cold;
+int		l_cold, l_put;
 
 	*a_saved	= a_size;
 
@@ -976,8 +1041,8 @@ int		l_cold;
 						break;
 					}
 
-				if ( !(1 & s_vbk$put(a_sav, a_fileno, (uint64_t) l_off + l_s, l_data + l_s, (uint32_t) (l_e - l_s))) )
-					return	s_vbk$wrterr(a_sav);
+				if ( !(1 & (l_put = s_vbk$put(a_sav, a_fileno, (uint64_t) l_off + l_s, l_data + l_s, (uint32_t) (l_e - l_s)))) )
+					return	s_vbk$fail(a_sav, l_put);
 
 				l_crc	= $VBK_CRC(l_crc, l_data + l_s, l_e - l_s);
 				a_sav->physdata += (uint64_t) (l_e - l_s);
@@ -1037,7 +1102,7 @@ int		l_fd = -1, l_flags = 0, l_status;
 	*a_fd	= -1;
 
 	if ( lstat(a_ent->path, &l_st) )
-		return	$VBKMSG(VBACKUP$_OPENIN, a_ent->path, errno, strerror(errno));
+		return	$VBKMSG(VBACKUP$_OPENIN, a_ent->path, errno, strerror(errno)), STS$K_ERROR;
 
 	if ( S_ISREG(l_st.st_mode) || S_ISDIR(l_st.st_mode) )
 		{
@@ -1047,7 +1112,7 @@ int		l_fd = -1, l_flags = 0, l_status;
 			l_fd	= open(a_ent->path, l_oflags);
 
 		if ( l_fd < 0 )
-			return	$VBKMSG(VBACKUP$_OPENIN, a_ent->path, errno, strerror(errno));
+			return	$VBKMSG(VBACKUP$_OPENIN, a_ent->path, errno, strerror(errno)), STS$K_ERROR;
 
 		if ( S_ISREG(l_st.st_mode) && !a_opts->nobackup && !ioctl(l_fd, FS_IOC_GETFLAGS, &l_flags) && (l_flags & FS_NODUMP_FL) )
 			{
@@ -1062,12 +1127,12 @@ int		l_fd = -1, l_flags = 0, l_status;
 
 	if ( STS$K_ERROR == (l_status = vbk$atr_get(a_ent->path, l_fd, a_opts->xattrs, a_attr, a_xbuf)) )
 		{
-		l_status = $VBKMSG(VBACKUP$_OPENIN, a_ent->path, errno, strerror(errno));
+		$VBKMSG(VBACKUP$_OPENIN, a_ent->path, errno, strerror(errno));
 
 		if ( l_fd >= 0 )
 			close(l_fd);
 
-		return	l_status;
+		return	STS$K_ERROR;
 		}
 
 	if ( l_status == STS$K_FATAL )
@@ -1075,7 +1140,7 @@ int		l_fd = -1, l_flags = 0, l_status;
 		if ( l_fd >= 0 )
 			close(l_fd);
 
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
 		}
 
 	/* Saved all the same, without the attribute it could not have */
@@ -1102,7 +1167,8 @@ int		l_fd = -1, l_flags = 0, l_status;
 **	a_spec		Its specification
 **
 **  RETURN VALUE:
-**	STS$K_SUCCESS, or STS$K_FATAL - the saveset could not be written.
+**	STS$K_SUCCESS, or STS$K_FATAL - the saveset could not be written, or
+**	memory ran out: the save has failed.
 **--
 */
 static	int	s_vbk$physical	(
@@ -1120,7 +1186,10 @@ uint32_t	l_crc = 0;
 uint8_t		l_fstat = VBK$K_FS_OK;
 int		l_fd = l_o->physfd, l_status;
 
-	if ( !(1 & vbk$atr_get(a_spec, l_fd, 0, &l_attr, &a_sav->xbuf)) )
+	if ( STS$K_FATAL == (l_status = vbk$atr_get(a_spec, l_fd, 0, &l_attr, &a_sav->xbuf)) )
+		return	s_vbk$nomem(a_sav);
+
+	if ( !(1 & l_status) )
 		memset(&l_attr, 0, sizeof(l_attr));
 
 	/* The node of the device gives the owner, the mode, the times; the rest is that of a file */
@@ -1142,13 +1211,13 @@ int		l_fd = l_o->physfd, l_status;
 	vbk$tlv_reset(&a_sav->rec);
 
 	if ( !(1 & vbk$atr_tlv(&l_attr, &a_sav->rec)) || !(1 & vbk$tlv_u8(&a_sav->rec, VBK$K_TAG_PHYSICAL, 1)) )
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		return	s_vbk$nomem(a_sav);
 
 	if ( !(l_ploc = s_vbk$fileloc(a_sav)) )
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		return	s_vbk$nomem(a_sav);
 
-	if ( !(1 & s_vbk$rec(a_sav, VBK$K_RT_FILE, a_sav->rec.buf, a_sav->rec.len, l_ploc)) )
-		return	s_vbk$wrterr(a_sav);
+	if ( !(1 & (l_status = s_vbk$rec(a_sav, VBK$K_RT_FILE, a_sav->rec.buf, a_sav->rec.len, l_ploc))) )
+		return	s_vbk$fail(a_sav, l_status);
 
 	l_status = s_vbk$data(a_sav, l_fd, l_attr.fileno, a_spec, l_o->physsize, &l_crc, &l_saved);
 
@@ -1177,13 +1246,13 @@ int		l_fd = l_o->physfd, l_status;
 	l_o->physfd	= -1;
 
 	vbk$tlv_reset(&a_sav->rec);
-	vbk$tlv_u32(&a_sav->rec, VBK$K_TAG_FILENO, l_attr.fileno);
-	vbk$tlv_u64(&a_sav->rec, VBK$K_TAG_SIZE, l_saved);
-	vbk$tlv_u32(&a_sav->rec, VBK$K_TAG_CRC, l_crc);
-	vbk$tlv_u8(&a_sav->rec, VBK$K_TAG_STATUS, l_fstat);
 
-	if ( !(1 & s_vbk$rec(a_sav, VBK$K_RT_FEND, a_sav->rec.buf, a_sav->rec.len, NULL)) )
-		return	s_vbk$wrterr(a_sav);
+	if ( !(1 & vbk$tlv_u32(&a_sav->rec, VBK$K_TAG_FILENO, l_attr.fileno)) || !(1 & vbk$tlv_u64(&a_sav->rec, VBK$K_TAG_SIZE, l_saved))
+		|| !(1 & vbk$tlv_u32(&a_sav->rec, VBK$K_TAG_CRC, l_crc)) || !(1 & vbk$tlv_u8(&a_sav->rec, VBK$K_TAG_STATUS, l_fstat)) )
+		return	s_vbk$nomem(a_sav);
+
+	if ( !(1 & (l_status = s_vbk$rec(a_sav, VBK$K_RT_FEND, a_sav->rec.buf, a_sav->rec.len, NULL))) )
+		return	s_vbk$fail(a_sav, l_status);
 
 	if ( l_fstat != VBK$K_FS_OK )
 		a_sav->nerrors++;
@@ -1213,8 +1282,9 @@ int		l_fd = l_o->physfd, l_status;
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- saved, or skipped and reported;
-**	STS$K_FATAL	- the save is to stop: the saveset failed, or /CONFIRM
-**			  was answered QUIT.
+**	STS$K_FATAL	- the save is to stop: the saveset failed or memory ran
+**			  out (SAV->FAILED), or /CONFIRM was answered QUIT
+**			  (SAV->QUIT).
 **--
 */
 static	int	s_vbk$entry	(
@@ -1236,7 +1306,10 @@ int		l_fd = -1, l_status;
 	/* Covered, not chosen by the time filter: a catalog entry, nothing else */
 	if ( a_ent->present )
 		{
-		if ( !(1 & vbk$atr_get(a_ent->path, -1, 0, &l_attr, &l_sav->xbuf)) )
+		if ( STS$K_FATAL == (l_status = vbk$atr_get(a_ent->path, -1, 0, &l_attr, &l_sav->xbuf)) )
+			return	s_vbk$nomem(l_sav);
+
+		if ( !(1 & l_status) )
 			return	STS$K_SUCCESS;
 
 		l_attr.fileno	= ++l_sav->fileno;
@@ -1255,7 +1328,7 @@ int		l_fd = -1, l_status;
 	if ( l_o->confirm )
 		{
 		if ( STS$K_FATAL == (l_status = vbk$confirm("Save", a_ent->name)) )
-			return	STS$K_FATAL;
+			return	l_sav->quit = 1, STS$K_FATAL;
 
 		if ( !(1 & l_status) )
 			return	STS$K_SUCCESS;
@@ -1266,7 +1339,11 @@ int		l_fd = -1, l_status;
 		if ( l_status == STS$K_ERROR )
 			l_sav->nerrors++;
 
-		return	(l_status == STS$K_FATAL) ? STS$K_FATAL : STS$K_SUCCESS;
+		/* No memory, said by VBK$SAV_OPEN */
+		if ( l_status == STS$K_FATAL )
+			return	l_sav->failed = 1, STS$K_FATAL;
+
+		return	STS$K_SUCCESS;
 		}
 
 	l_attr.fileno	= ++l_sav->fileno;
@@ -1275,17 +1352,32 @@ int		l_fd = -1, l_status;
 	l_attr.baseidx	= a_ent->baseidx;
 
 	/* A further name of a file already saved: a link to the first one, no data */
-	if ( (l_attr.ftype == VBK$K_FT_REG) && (l_attr.nlink > 1) && (l_first = s_vbk$hlink(l_sav, l_attr.dev, l_attr.ino, a_ent->name)) )
+	if ( (l_attr.ftype == VBK$K_FT_REG) && (l_attr.nlink > 1) )
 		{
-		l_attr.ftype	= VBK$K_FT_HARDLINK;
-		l_attr.link	= l_first;
-		l_attr.linklen	= (uint32_t) strlen(l_first);
+		if ( !(1 & s_vbk$hlink(l_sav, l_attr.dev, l_attr.ino, a_ent->name, &l_first)) )
+			{
+			close(l_fd);
+
+			return	s_vbk$nomem(l_sav);
+			}
+
+		if ( l_first )
+			{
+			l_attr.ftype	= VBK$K_FT_HARDLINK;
+			l_attr.link	= l_first;
+			l_attr.linklen	= (uint32_t) strlen(l_first);
+			}
 		}
 
 	vbk$tlv_reset(&l_sav->rec);
 
 	if ( !(1 & vbk$atr_tlv(&l_attr, &l_sav->rec)) )
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		{
+		if ( l_fd >= 0 )
+			close(l_fd);
+
+		return	s_vbk$nomem(l_sav);
+		}
 
 	/*
 	**  A small regular file of a compressed save goes into the group
@@ -1320,7 +1412,7 @@ int		l_fd = -1, l_status;
 			{
 			close(l_fd);
 
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+			return	s_vbk$nomem(l_sav);
 			}
 
 		l_sav->grp->sav	= l_sav;
@@ -1331,15 +1423,15 @@ int		l_fd = -1, l_status;
 		if ( l_fd >= 0 )
 			close(l_fd);
 
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		return	s_vbk$nomem(l_sav);
 		}
 
-	if ( !(1 & s_vbk$rec(l_sav, VBK$K_RT_FILE, l_sav->rec.buf, l_sav->rec.len, l_ploc)) )
+	if ( !(1 & (l_status = s_vbk$rec(l_sav, VBK$K_RT_FILE, l_sav->rec.buf, l_sav->rec.len, l_ploc))) )
 		{
 		if ( l_fd >= 0 )
 			close(l_fd);
 
-		return	s_vbk$wrterr(l_sav);
+		return	s_vbk$fail(l_sav, l_status);
 		}
 
 	if ( l_attr.ftype == VBK$K_FT_REG )
@@ -1355,7 +1447,15 @@ int		l_fd = -1, l_status;
 
 		if ( l_status == STS$K_ERROR )
 			l_fstat	= VBK$K_FS_READERR;
-		else if ( (1 & vbk$atr_get(a_ent->path, l_fd, 0, &l_after, &l_xafter))
+		else if ( STS$K_FATAL == (l_status = vbk$atr_get(a_ent->path, l_fd, 0, &l_after, &l_xafter)) )
+			{
+			/* Whether it changed while it was read cannot be told */
+			vbk$tlv_free(&l_xafter);
+			close(l_fd);
+
+			return	s_vbk$nomem(l_sav);
+			}
+		else if ( (1 & l_status)
 			&& ((l_after.size != l_attr.size) || (l_after.mtime.sec != l_attr.mtime.sec) || (l_after.mtime.nsec != l_attr.mtime.nsec)
 			|| (l_after.ctime.sec != l_attr.ctime.sec) || (l_after.ctime.nsec != l_attr.ctime.nsec)) )
 			{
@@ -1371,13 +1471,14 @@ int		l_fd = -1, l_status;
 
 	/* FEND: the checksum and how the file fared */
 	vbk$tlv_reset(&l_sav->rec);
-	vbk$tlv_u32(&l_sav->rec, VBK$K_TAG_FILENO, l_attr.fileno);
-	vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_SIZE, (l_attr.ftype == VBK$K_FT_REG) ? l_saved : l_attr.size);
-	vbk$tlv_u32(&l_sav->rec, VBK$K_TAG_CRC, l_crc);
-	vbk$tlv_u8(&l_sav->rec, VBK$K_TAG_STATUS, l_fstat);
 
-	if ( !(1 & s_vbk$rec(l_sav, VBK$K_RT_FEND, l_sav->rec.buf, l_sav->rec.len, NULL)) )
-		return	s_vbk$wrterr(l_sav);
+	if ( !(1 & vbk$tlv_u32(&l_sav->rec, VBK$K_TAG_FILENO, l_attr.fileno))
+		|| !(1 & vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_SIZE, (l_attr.ftype == VBK$K_FT_REG) ? l_saved : l_attr.size))
+		|| !(1 & vbk$tlv_u32(&l_sav->rec, VBK$K_TAG_CRC, l_crc)) || !(1 & vbk$tlv_u8(&l_sav->rec, VBK$K_TAG_STATUS, l_fstat)) )
+		return	s_vbk$nomem(l_sav);
+
+	if ( !(1 & (l_status = s_vbk$rec(l_sav, VBK$K_RT_FEND, l_sav->rec.buf, l_sav->rec.len, NULL))) )
+		return	s_vbk$fail(l_sav, l_status);
 
 	if ( l_fstat != VBK$K_FS_OK )
 		l_sav->nerrors++;
@@ -1399,7 +1500,11 @@ int		l_fd = -1, l_status;
 		void *		l_old = NULL;
 
 		if ( !(l_st = calloc(1, sizeof(*l_st))) || !(1 & vbk$hash_put(&l_sav->record, a_ent->abspath, l_st, &l_old)) )
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+			{
+			free(l_st);
+
+			return	s_vbk$nomem(l_sav);
+			}
 
 		free(l_old);
 
@@ -1771,7 +1876,8 @@ int		l_status = STS$K_SUCCESS;
 	l_sav->opts	= a_opts;
 
 	if ( !(l_sav->spool = tmpfile()) )
-		return	$VBKMSG(VBACKUP$_OPENOUT, "the catalog spool", errno, strerror(errno)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
+		return	((errno == ENOMEM) ? $VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)) : $VBKMSG(VBACKUP$_OPENOUT, "the catalog spool", errno, strerror(errno))),
+			s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	/* The bases go into the SUMMARY, so they are worked out before anything is written */
 	for ( unsigned i = 0; i < a_opts->ninput; i++ )
@@ -1832,8 +1938,9 @@ int		l_status = STS$K_SUCCESS;
 	if ( !(1 & vbk$wrt_open(&l_sav->wctx, a_opts->output, a_opts->bsize, a_opts->grpsz, a_opts->volsize,
 				(a_opts->replace ? VBK$M_WRT_REPLACE : 0) | (a_opts->nopipe ? VBK$M_WRT_SYNC : 0),
 				l_sav->crypt ? l_vhdr.buf : l_sum.buf, l_sav->crypt ? l_vhdr.len : l_sum.len)) )
-		return	$VBKMSG(VBACKUP$_OPENOUT, l_sav->wctx.volspec[0] ? l_sav->wctx.volspec : a_opts->output,
-				l_sav->wctx.err, strerror(l_sav->wctx.err)), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
+		return	((l_sav->wctx.err == ENOMEM) ? $VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM))
+				: $VBKMSG(VBACKUP$_OPENOUT, l_sav->wctx.volspec[0] ? l_sav->wctx.volspec : a_opts->output,
+				l_sav->wctx.err, strerror(l_sav->wctx.err))), s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 
 	if ( !(1 & vbk$wrt_record(&l_sav->wctx, VBK$K_RT_SUMMARY, l_sum.buf, l_sum.len, NULL)) )
 		s_vbk$wrterr(l_sav);
@@ -1848,8 +1955,8 @@ int		l_status = STS$K_SUCCESS;
 	/* A device is not a tree: no walk, no read-ahead - one file, block by block */
 	if ( a_opts->physical )
 		{
-		if ( !l_sav->failed )
-			s_vbk$physical(l_sav, a_opts->input [0]);
+		if ( !l_sav->failed && !(1 & s_vbk$physical(l_sav, a_opts->input [0])) )
+			l_sav->failed = 1;
 		}
 	else	vbk$pre_start(a_opts);
 
@@ -1860,8 +1967,14 @@ int		l_status = STS$K_SUCCESS;
 		if ( l_status == STS$K_WARN )
 			$VBKMSG(VBACKUP$_NOFILES, a_opts->input [i]);
 
+		/* Stopped: by QUIT the saveset is closed as it is; by anything else (no memory in the walk) it failed */
 		if ( l_status == STS$K_FATAL )
+			{
+			if ( !l_sav->quit )
+				l_sav->failed = 1;
+
 			break;
+			}
 		}
 
 	vbk$pre_stop(a_opts);
@@ -1904,11 +2017,12 @@ int		l_status = STS$K_SUCCESS;
 		}
 
 	vbk$tlv_reset(&l_sav->rec);
-	vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NFILES, l_sav->nfiles);
-	vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NBYTES, l_sav->nbytes);
-	vbk$tlv_u32(&l_sav->rec, VBK$K_TAG_NERRORS, l_sav->nerrors);
 
-	if ( !(1 & vbk$wrt_record(&l_sav->wctx, VBK$K_RT_END, l_sav->rec.buf, l_sav->rec.len, NULL))
+	if ( !(1 & vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NFILES, l_sav->nfiles)) || !(1 & vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NBYTES, l_sav->nbytes))
+		|| !(1 & vbk$tlv_u32(&l_sav->rec, VBK$K_TAG_NERRORS, l_sav->nerrors)) )
+		s_vbk$nomem(l_sav);
+
+	if ( l_sav->failed || !(1 & vbk$wrt_record(&l_sav->wctx, VBK$K_RT_END, l_sav->rec.buf, l_sav->rec.len, NULL))
 		|| !(1 & vbk$wrt_finish(&l_sav->wctx, &l_nblocks, &l_nvols)) )
 		{
 		s_vbk$wrterr(l_sav);
@@ -1918,15 +2032,29 @@ int		l_status = STS$K_SUCCESS;
 		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
 		}
 
-	vbk$tlv_u64(&l_trl, VBK$K_TAG_NFILES, l_sav->nfiles);
-	vbk$tlv_u64(&l_trl, VBK$K_TAG_NBYTES, l_sav->nbytes);
-	vbk$tlv_u32(&l_trl, VBK$K_TAG_NERRORS, l_sav->nerrors);
-	vbk$tlv_u64(&l_trl, VBK$K_TAG_NBLOCKS, l_nblocks);
-	vbk$tlv_u32(&l_trl, VBK$K_TAG_CATVOL, l_catloc.vol);
-	vbk$tlv_u64(&l_trl, VBK$K_TAG_CATBLK, l_catloc.blk);
-	vbk$tlv_u32(&l_trl, VBK$K_TAG_CATOFF, l_catloc.off);
-	vbk$tlv_u32(&l_trl, VBK$K_TAG_NVOLS, l_nvols);
-	vbk$tlv_u64(&l_trl, VBK$K_TAG_NENTRIES, l_sav->nentries);
+	/* A TRAILER short of an item would give a saveset complete to the eye and wrong: none rather */
+	{
+	int	l_ok = 1;
+
+	l_ok &= vbk$tlv_u64(&l_trl, VBK$K_TAG_NFILES, l_sav->nfiles);
+	l_ok &= vbk$tlv_u64(&l_trl, VBK$K_TAG_NBYTES, l_sav->nbytes);
+	l_ok &= vbk$tlv_u32(&l_trl, VBK$K_TAG_NERRORS, l_sav->nerrors);
+	l_ok &= vbk$tlv_u64(&l_trl, VBK$K_TAG_NBLOCKS, l_nblocks);
+	l_ok &= vbk$tlv_u32(&l_trl, VBK$K_TAG_CATVOL, l_catloc.vol);
+	l_ok &= vbk$tlv_u64(&l_trl, VBK$K_TAG_CATBLK, l_catloc.blk);
+	l_ok &= vbk$tlv_u32(&l_trl, VBK$K_TAG_CATOFF, l_catloc.off);
+	l_ok &= vbk$tlv_u32(&l_trl, VBK$K_TAG_NVOLS, l_nvols);
+	l_ok &= vbk$tlv_u64(&l_trl, VBK$K_TAG_NENTRIES, l_sav->nentries);
+
+	if ( !l_ok )
+		{
+		s_vbk$nomem(l_sav);
+		vbk$wrt_abort(&l_sav->wctx);
+		$VBKMSG(VBACKUP$_FATALSAVE, a_opts->output);
+
+		return	s_vbk$savfail(l_sav, l_base, &l_sum, &l_trl, &l_vhdr);
+		}
+	}
 
 	if ( !(1 & vbk$wrt_close(&l_sav->wctx, l_trl.buf, l_trl.len)) )
 		{

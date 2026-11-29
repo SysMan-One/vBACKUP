@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKLZ4"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -30,6 +30,12 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBK$DATA_PACK: the check that cannot decompress for want of memory
+**		(LZMA) stores the record as it is (STS$K_WARN), not STS$K_ERROR -
+**		said by the save as ZCHECK, a fault of the writer that was none
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X01-22		 7-OCT-2026	RRL
 **		VBK$LZ4_DECODE: as VBK$LZ4_DECOMPRESS, and how many octets out are right
@@ -409,8 +415,11 @@ int		l_eff, l_status;
 	if ( l_status != STS$K_SUCCESS )
 		return	STS$K_WARN;
 
-	/* Back, and compared: only what comes back the same is written compressed */
-	if ( (STS$K_SUCCESS != s_vbk$unpack(l_codec, a_dst, *a_outlen, a_check, a_len)) || memcmp(a_check, a_src, a_len) )
+	/* Back, and compared: only what comes back the same is written compressed; no memory to check it - stored as it is */
+	if ( STS$K_FATAL == (l_status = s_vbk$unpack(l_codec, a_dst, *a_outlen, a_check, a_len)) )
+		return	STS$K_WARN;
+
+	if ( (l_status != STS$K_SUCCESS) || memcmp(a_check, a_src, a_len) )
 		return	STS$K_ERROR;
 
 	return	STS$K_SUCCESS;

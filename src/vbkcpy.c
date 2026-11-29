@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKCPY"
-#define	__IDENT__	"X01-07"
-#define	__REV__		"1.7.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -27,6 +27,15 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		Said what is: STS$K_FATAL of S_VBK$ENTRY is QUIT or no memory - the
+**		NOMEM of VBK$SAV_OPEN, which now returns STS$K_FATAL as it says
+**		(VBKSAV), stops the copy, as a directory the walk cannot list for
+**		want of memory does (VBKWLK).  Before, the copy went on past it.
+**		The attributes after the read short of memory (the name of an owner,
+**		VBKATR) are NOMEM and the file CHANGED, not taken for unchanged
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X01-07		 5-OCT-2026	RRL
 **		CPYSUMM always; the key of a hard link made by FAO.
@@ -204,7 +213,8 @@ int	l_cold;
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- copied, or skipped and reported;
 **	STS$K_WARN	- the output directory itself: not descended into;
-**	STS$K_FATAL	- the copy is to stop (/CONFIRM answered QUIT).
+**	STS$K_FATAL	- the copy is to stop: /CONFIRM answered QUIT, or memory
+**			  ran out (NOMEM said).
 **--
 */
 static	int	s_vbk$entry	(
@@ -285,7 +295,13 @@ int		l_fd = -1, l_status;
 		{
 		if ( !(1 & s_vbk$data(l_cpy, l_fd, a_ent->path, l_attr.size, &l_copied)) )
 			l_fstat	= VBK$K_FS_READERR;
-		else if ( (1 & vbk$atr_get(a_ent->path, l_fd, 0, &l_after, &l_xafter))
+		else if ( STS$K_FATAL == (l_status = vbk$atr_get(a_ent->path, l_fd, 0, &l_after, &l_xafter)) )
+			{
+			/* Whether it changed while it was read cannot be told: said, and not taken for unchanged */
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+			l_fstat	= VBK$K_FS_CHANGED;
+			}
+		else if ( (1 & l_status)
 			&& ((l_after.size != l_attr.size) || (l_after.mtime.sec != l_attr.mtime.sec) || (l_after.mtime.nsec != l_attr.mtime.nsec)) )
 			{
 			$VBKMSG(VBACKUP$_FILCHANGED, a_ent->path);

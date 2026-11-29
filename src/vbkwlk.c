@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWLK"
-#define	__IDENT__	"X01-07"
-#define	__REV__		"1.7.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -36,6 +36,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		A directory that cannot be listed for want of memory (scandir
+**		ENOMEM) stops the walk with NOMEM and STS$K_FATAL: it was said as
+**		OPENDIR, or not at all under a wildcard, and the walk went on - a
+**		save closed its saveset complete without what the directory holds
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X01-07		 5-OCT-2026	RRL
 **		Names made by FAO.
@@ -238,6 +245,16 @@ static	int	s_vbk$cmpent	(const struct dirent **a_a, const struct dirent **a_b)
 static	int	s_vbk$noddot	(const struct dirent *a_d)
 {
 	return	strcmp(a_d->d_name, ".") && strcmp(a_d->d_name, "..");
+}
+
+
+/*
+**  A directory not listed for want of memory: the walk stops - what it
+**  holds would be missing without a word that counts
+*/
+static	int	s_vbk$nomem	(void)
+{
+	return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
 }
 
 
@@ -453,7 +470,7 @@ int		l_n, l_fd, l_status;
 		return	$VBKMSG(VBACKUP$_TOODEEP, a_path, VBACKUP$K_MAXDEPTH), STS$K_SUCCESS;
 
 	if ( 0 > (l_n = scandir(a_path, &l_list, s_vbk$noddot, s_vbk$cmpent)) )
-		return	$VBKMSG(VBACKUP$_OPENDIR, a_path, errno, strerror(errno)), STS$K_SUCCESS;
+		return	(errno == ENOMEM) ? s_vbk$nomem() : ($VBKMSG(VBACKUP$_OPENDIR, a_path, errno, strerror(errno)), STS$K_SUCCESS);
 
 	s_vbk$prepush(a_w, a_path, a_rel, a_rlen, l_list, l_n);
 
@@ -529,7 +546,7 @@ int		l_n, l_isdots = !strcmp(l_comp, "..."), l_status = STS$K_SUCCESS;
 		}
 
 	if ( 0 > (l_n = scandir(a_path, &l_list, s_vbk$noddot, s_vbk$cmpent)) )
-		return	STS$K_SUCCESS;
+		return	(errno == ENOMEM) ? s_vbk$nomem() : STS$K_SUCCESS;
 
 	for ( int i = 0; i < l_n; i++ )
 		{
@@ -585,7 +602,8 @@ int		l_n, l_isdots = !strcmp(l_comp, "..."), l_status = STS$K_SUCCESS;
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- something has been handed over;
 **	STS$K_WARN	- the specification selected nothing;
-**	STS$K_FATAL	- the walk was stopped.
+**	STS$K_FATAL	- the walk was stopped: by the action routine, or for
+**			  want of memory (NOMEM said).
 **--
 */
 int	vbk$walk	(
@@ -636,7 +654,7 @@ int		l_kind, l_status = STS$K_SUCCESS, l_n;
 		case	STS$K_WARN:
 			/* "/" or ".": what the directory holds, under names of their own */
 			if ( 0 > (l_n = scandir(l_path, &l_list, s_vbk$noddot, s_vbk$cmpent)) )
-				return	$VBKMSG(VBACKUP$_OPENDIR, l_path, errno, strerror(errno)), STS$K_WARN;
+				return	(errno == ENOMEM) ? s_vbk$nomem() : ($VBKMSG(VBACKUP$_OPENDIR, l_path, errno, strerror(errno)), STS$K_WARN);
 
 			s_vbk$prepush(&l_w, l_path, l_rel, 0, l_list, l_n);
 

@@ -3918,8 +3918,14 @@ manager), or `VBACKUP_NOPROMPT=1` forbids asking.
 
 **Facility:** VBACKUP. **Severity:** Fatal.
 
-**Explanation:** Memory could not be allocated. The operation stops; a save
-in progress ends with FATALSAVE.
+**Explanation:** Memory could not be allocated. The operation stops with the
+completion code 2. A save that has begun writing its saveset - memory short
+in the walk of a directory, for a file, a catalog entry or a record, or in
+the ring of the compression - ends with FATALSAVE and leaves the saveset
+without a TRAILER: `/LIST` and a restore of it report NOTRAILER, so it is
+never taken for a complete one. Short before the saveset is created, the
+save ends with NOMEM alone and writes nothing. A compression that has no
+memory for its work stores that record as it is; the save goes on.
 
 **User Action:** Free memory, or raise the limits of the process, and repeat
 the operation.
@@ -4049,7 +4055,8 @@ with `/NOSOLID` (and without `/PARITY` of 2 or more).
 **Facility:** VBACKUP. **Severity:** Error.
 
 **Explanation:** A directory met by a save or a copy could not be opened or
-read; what it holds is not saved.
+read; what it holds is not saved. A directory that cannot be read for want
+of memory stops the operation with NOMEM instead.
 
 **User Action:** Run the save as a user who can read the directory (root),
 or exclude it.

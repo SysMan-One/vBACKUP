@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKZPL"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -39,6 +39,13 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A slot whose buffers cannot be had fails the ring as before, and
+**		VBK$ZP_DATA, VBK$ZP_RECORD, VBK$ZP_SOLID and VBK$ZP_CALL return
+**		STS$K_FATAL for it, STS$K_ERROR for a saveset that failed: the save
+**		says NOMEM, not WRITERR with an errno the writer never set
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		A CALL or a SOLID handed over carries a DROP routine: the ring that
@@ -351,7 +358,9 @@ int		l_status = STS$K_SUCCESS, l_written = 0;
 
 
 /*
-**  The next free slot at the tail - written out what must be first
+**  The next free slot at the tail - written out what must be first.
+**  STS$K_ERROR - the saveset has failed; STS$K_FATAL - no memory for the
+**  buffers of the slot, the ring has failed.
 */
 static	int	s_vbk$zgrow	(
 		uint8_t **	a_buf,
@@ -373,21 +382,24 @@ uint8_t *	l_p;
 	return	1;
 }
 
-static	VBK$ZSLOT *	s_vbk$ztail	(
+static	int	s_vbk$ztail	(
 		VBK$ZP *	a_zp,
 		uint32_t	a_need,
-		int		a_data
+		int		a_data,
+		VBK$ZSLOT **	a_slot
 			)
 {
 VBK$ZSLOT *	l_s;
 
+	*a_slot	= NULL;
+
 	if ( !(1 & s_vbk$zdrain(a_zp, 0)) || !(1 & s_vbk$zdrain(a_zp, 1)) )
-		return	NULL;
+		return	STS$K_ERROR;
 
 	/* The octets of data in the ring within the budget: what is at the head written first */
 	while ( a_data && a_zp->count && ((a_zp->inuse + a_need) > a_zp->budget) )
 		if ( !(1 & s_vbk$zdrain(a_zp, 3)) )
-			return	NULL;
+			return	STS$K_ERROR;
 
 	l_s	= &a_zp->slot [(a_zp->head + a_zp->count) % a_zp->nslot];
 
@@ -399,10 +411,12 @@ VBK$ZSLOT *	l_s;
 		a_zp->failed = 1;
 		errno	= ENOMEM;
 
-		return	NULL;
+		return	STS$K_FATAL;
 		}
 
-	return	l_s;
+	*a_slot	= l_s;
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -501,7 +515,10 @@ int64_t		l_v;
 
 
 /*
-**  The octets of a file at an offset: to be packed by a worker
+**  The octets of a file at an offset: to be packed by a worker.  This and
+**  the other routines that hand something over return STS$K_SUCCESS - taken;
+**  STS$K_ERROR - the saveset has failed; STS$K_FATAL - no memory, the ring
+**  has failed.
 */
 int	vbk$zp_data	(
 	struct	vbk_zp_t *	a_zp,
@@ -512,9 +529,10 @@ int	vbk$zp_data	(
 			)
 {
 VBK$ZSLOT *	l_s;
+int		l_status;
 
-	if ( !(l_s = s_vbk$ztail(a_zp, a_n, 1)) )
-		return	STS$K_ERROR;
+	if ( !(1 & (l_status = s_vbk$ztail(a_zp, a_n, 1, &l_s))) )
+		return	l_status;
 
 	pthread_mutex_lock(&a_zp->mtx);
 	a_zp->inuse	+= a_n;
@@ -545,9 +563,10 @@ int	vbk$zp_record	(
 			)
 {
 VBK$ZSLOT *	l_s;
+int		l_status;
 
-	if ( !(l_s = s_vbk$ztail(a_zp, a_len ? a_len : 1, 0)) )
-		return	STS$K_ERROR;
+	if ( !(1 & (l_status = s_vbk$ztail(a_zp, a_len ? a_len : 1, 0, &l_s))) )
+		return	l_status;
 
 	l_s->kind	= VBK$K_ZK_RECORD;
 	l_s->type	= a_type;
@@ -578,9 +597,10 @@ int	vbk$zp_solid	(
 			)
 {
 VBK$ZSLOT *	l_s;
+int		l_status;
 
-	if ( !(l_s = s_vbk$ztail(a_zp, a_len, 1)) )
-		return	STS$K_ERROR;
+	if ( !(1 & (l_status = s_vbk$ztail(a_zp, a_len, 1, &l_s))) )
+		return	l_status;
 
 	pthread_mutex_lock(&a_zp->mtx);
 	a_zp->inuse	+= a_len;
@@ -613,9 +633,10 @@ int	vbk$zp_call	(
 			)
 {
 VBK$ZSLOT *	l_s;
+int		l_status;
 
-	if ( !(l_s = s_vbk$ztail(a_zp, 1, 0)) )
-		return	STS$K_ERROR;
+	if ( !(1 & (l_status = s_vbk$ztail(a_zp, 1, 0, &l_s))) )
+		return	l_status;
 
 	l_s->kind	= VBK$K_ZK_CALL;
 	l_s->fn		= a_fn;

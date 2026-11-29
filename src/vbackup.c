@@ -42,6 +42,19 @@
 **  MODIFICATION HISTORY:
 **
 **	X.01-26		29-NOV-2026	RRL
+**		In the modules (this one unchanged, X.01-26 not yet released): an
+**		out-of-memory on the way of a save - the walk, a catalog entry, the
+**		hard link table, a record body, a group of small files, the ring of
+**		the compression - fails the save with NOMEM and FATALSAVE, the
+**		saveset left without a TRAILER; it was closed as complete, short of
+**		entries (VBKSAV, VBKZPL, VBKWLK).  The check of a compressed record
+**		that has no memory to decompress it stores the record as it is, no
+**		ZCHECK (VBKLZ4).  An encrypted save whose writer thread cannot be
+**		started stops its sealers and seals the blocks itself: it wrote them
+**		unsealed and ended with success (VBKWRT).  The name of an owner not
+**		looked up for want of memory is NOMEM, not a file saved without it
+**		(VBKATR; VBKSAV, VBKCPY, VBKIMG; TheWorks todo of 29-NOV-2026).
+**
 **		In the modules (this one unchanged, X.01-26 not yet released): the
 **		ring of the compression lets go every catalog entry and group of
 **		small files it holds when the saveset fails, and the save the entry

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKIMG"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -43,6 +43,13 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The attributes of the root short of memory (VBK$ATR_GET STS$K_FATAL,
+**		now also for the name of its owner, VBKATR) or not encoded: NOMEM and
+**		the save refused.  Before, the SUMMARY went without ROOTATTR, or with
+**		a part of it, and the save ended with success (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		A line of /proc/self/mountinfo parsed by VBK$SCN_MOUNTINFO ($SCAN_FAO
@@ -363,10 +370,16 @@ int		l_status;
 		l_attr.path	= ".";
 		l_attr.pathlen	= 1;
 		l_attr.fileno	= 1;			/* Refers to nothing, but a reader wants one */
-		vbk$atr_tlv(&l_attr, &a_opts->imgroot);
+
+		if ( !(1 & vbk$atr_tlv(&l_attr, &a_opts->imgroot)) )
+			l_status = STS$K_FATAL;
 		}
 
 	vbk$tlv_free(&l_xbuf);
+
+	/* No memory: a SUMMARY without the root, or with a part of it, would restore another volume */
+	if ( l_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_ERROR;
 
 	/* Everything of this file system and of nothing else, under names of their own */
 	$VBKFAOB(s_input, sizeof(s_input), "!AZ!AZ.", a_opts->imgmnt, strcmp(a_opts->imgmnt, "/") ? "/" : "");

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKATR"
-#define	__IDENT__	"X01-18"
-#define	__REV__		"1.18.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -30,6 +30,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The name of an owner or a group that cannot be looked up for want of
+**		memory (getpwuid_r, getgrgid_r ENOMEM): VBK$ATR_GET returns
+**		STS$K_FATAL, and that lookup is not remembered.  Before, the id
+**		was remembered as one without a name, and every file of it was saved
+**		without UNAME or GNAME (TheWorks todo of 29-NOV-2026).
 **
 **	X01-18		 6-OCT-2026	RRL
 **		Windows: the attributes of NTFS (WINATTR) and the security descriptor
@@ -89,48 +96,100 @@ static	char		s_link [VBACKUP$K_SZ_PATH];
 
 
 /*
-**  The name of a user id, remembered; NULL - the id has no name
+**  The name of a user id, remembered; NULL - the id has no name, or it
+**  could not be looked up: <a_err> (may be NULL) receives the error of
+**  the lookup then, 0 - none.  A lookup short of memory is not remembered.
 */
-const char *	vbk$atr_uname	(
-		uint32_t	a_uid
+static	const char *	s_vbk$uname	(
+		uint32_t	a_uid,
+		int *		a_err
 			)
 {
 VBK$NAMC *	l_c = &s_ucache [a_uid % VBK$K_NAMCACHE];
 struct passwd	l_pw, *l_res = NULL;
 char		l_buf [4096];
+int		l_rc;
+
+	if ( a_err )
+		*a_err	= 0;
 
 	if ( l_c->valid && (l_c->id == a_uid) )
 		return	l_c->name [0] ? l_c->name : NULL;
 
 	l_c->id		= a_uid;
-	l_c->valid	= 1;
+	l_c->valid	= 0;
 	l_c->name [0]	= '\0';
 
-	if ( !getpwuid_r(a_uid, &l_pw, l_buf, sizeof(l_buf), &l_res) && l_res )
+	if ( (l_rc = getpwuid_r(a_uid, &l_pw, l_buf, sizeof(l_buf), &l_res)) )
+		{
+		if ( a_err )
+			*a_err	= l_rc;
+
+		/* Another error (ERANGE) is remembered as before: asked again it would fail again */
+		l_c->valid	= (l_rc != ENOMEM);
+
+		return	NULL;
+		}
+
+	if ( l_res )
 		vbk$strcpy(sizeof(l_c->name), l_c->name, l_pw.pw_name);
 
+	l_c->valid	= 1;
+
 	return	l_c->name [0] ? l_c->name : NULL;
+}
+
+static	const char *	s_vbk$gname	(
+		uint32_t	a_gid,
+		int *		a_err
+			)
+{
+VBK$NAMC *	l_c = &s_gcache [a_gid % VBK$K_NAMCACHE];
+struct group	l_gr, *l_res = NULL;
+char		l_buf [4096];
+int		l_rc;
+
+	if ( a_err )
+		*a_err	= 0;
+
+	if ( l_c->valid && (l_c->id == a_gid) )
+		return	l_c->name [0] ? l_c->name : NULL;
+
+	l_c->id		= a_gid;
+	l_c->valid	= 0;
+	l_c->name [0]	= '\0';
+
+	if ( (l_rc = getgrgid_r(a_gid, &l_gr, l_buf, sizeof(l_buf), &l_res)) )
+		{
+		if ( a_err )
+			*a_err	= l_rc;
+
+		/* Another error (ERANGE) is remembered as before: asked again it would fail again */
+		l_c->valid	= (l_rc != ENOMEM);
+
+		return	NULL;
+		}
+
+	if ( l_res )
+		vbk$strcpy(sizeof(l_c->name), l_c->name, l_gr.gr_name);
+
+	l_c->valid	= 1;
+
+	return	l_c->name [0] ? l_c->name : NULL;
+}
+
+const char *	vbk$atr_uname	(
+		uint32_t	a_uid
+			)
+{
+	return	s_vbk$uname(a_uid, NULL);
 }
 
 const char *	vbk$atr_gname	(
 		uint32_t	a_gid
 			)
 {
-VBK$NAMC *	l_c = &s_gcache [a_gid % VBK$K_NAMCACHE];
-struct group	l_gr, *l_res = NULL;
-char		l_buf [4096];
-
-	if ( l_c->valid && (l_c->id == a_gid) )
-		return	l_c->name [0] ? l_c->name : NULL;
-
-	l_c->id		= a_gid;
-	l_c->valid	= 1;
-	l_c->name [0]	= '\0';
-
-	if ( !getgrgid_r(a_gid, &l_gr, l_buf, sizeof(l_buf), &l_res) && l_res )
-		vbk$strcpy(sizeof(l_c->name), l_c->name, l_gr.gr_name);
-
-	return	l_c->name [0] ? l_c->name : NULL;
+	return	s_vbk$gname(a_gid, NULL);
 }
 
 
@@ -318,8 +377,16 @@ int		l_flags, l_status = STS$K_SUCCESS;
 	if ( (a_attr->ftype == VBK$K_FT_CHR) || (a_attr->ftype == VBK$K_FT_BLK) )
 		a_attr->rdev	= ((uint64_t) l_stx.stx_rdev_major << 32) | l_stx.stx_rdev_minor;
 
-	a_attr->uname	= vbk$atr_uname(a_attr->uid);
-	a_attr->gname	= vbk$atr_gname(a_attr->gid);
+	/* A name that could not be looked up for want of memory is not a file without a name */
+	{
+	int	l_uerr, l_gerr;
+
+	a_attr->uname	= s_vbk$uname(a_attr->uid, &l_uerr);
+	a_attr->gname	= s_vbk$gname(a_attr->gid, &l_gerr);
+
+	if ( (l_uerr == ENOMEM) || (l_gerr == ENOMEM) )
+		return	STS$K_FATAL;
+	}
 
 	if ( a_attr->ftype == VBK$K_FT_SYMLINK )
 		{
