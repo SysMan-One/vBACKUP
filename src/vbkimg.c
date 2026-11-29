@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKIMG"
-#define	__IDENT__	"X01-07"
-#define	__REV__		"1.7.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -44,6 +44,18 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26		29-NOV-2026	RRL
+**		A line of /proc/self/mountinfo parsed by VBK$SCN_MOUNTINFO ($SCAN_FAO
+**		of StarLet 1.9.1), not by two sscanf(): the mount IDs and the device
+**		must be numbers, the blanks single, where the kernel puts them; a
+**		field longer than its place (sscanf() split it and read the rest as
+**		the next field) and a line with no " - " are not taken, logged with
+**		the column.  A line that cannot be read in full (VBK$SCN_MNTLINE: a
+**		type over 63 bytes, a source over 4095, the head of a line over the
+**		8 KB of fgets()) whose point or device is the one looked up refuses
+**		the lookup, logged - never the mount underneath taken for it.  The
+**		tail of an overlong line is not taken for a line of its own.
+**
 **	X01-07		 5-OCT-2026	RRL
 **		Every text made by FAO; the UUID of an ext superblock by !%U.
 **
@@ -71,6 +83,7 @@
 #include	<sys/sysmacros.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_IMGMKFSOUT	2048		/* What is kept of the talk of mkfs		*/
 
@@ -122,7 +135,13 @@ char *	l_o = a_s;
 /*
 **  The mount that answers: by the device (<a_dev>, its root mounted, the
 **  first such) or by the mount point (<a_point>, the last such - the one
-**  on top)
+**  on top).  A line that cannot be read in full and may be the answer (its
+**  point is the one asked for, or its device - its root unknown) is refused,
+**  never passed over for the mount underneath: VBK$SCN_MNTLINE.
+**
+**  RETURN VALUE:
+**	1 - found; 0 - no such mount; -1 - the line that answers cannot be read
+**	(logged by VBK$SCN_MNTLINE and here).
 */
 static	int	s_vbk$findmnt	(
 		dev_t		a_dev,
@@ -132,28 +151,56 @@ static	int	s_vbk$findmnt	(
 {
 FILE *		l_f;
 char		l_line [8192];
+VBK$MNTLINE	l_ln;
 VBK$MNT		l_m;
-int		l_found = 0;
+size_t		l_len;
+int		l_found = 0, l_how, l_cont = 0;
 
 	if ( !(l_f = fopen("/proc/self/mountinfo", "re")) )
 		return	0;
 
 	while ( fgets(l_line, sizeof(l_line), l_f) )
 		{
-		unsigned	l_ma, l_mi;
-		char *		l_dash;
+		/* The rest of a line longer than the buffer is no line of its own */
+		l_len	= strlen(l_line);
 
-		if ( 5 != sscanf(l_line, "%*s %*s %u:%u %4095s %4095s %1023s", &l_ma, &l_mi, l_m.root, l_m.point, l_m.opts) )
+		if ( l_cont )
+			{
+			l_cont	= (l_len > 0) && (l_line [l_len - 1] != '\n');
+			continue;
+			}
+
+		l_cont	= (l_len > 0) && (l_line [l_len - 1] != '\n');
+
+		if ( !(l_how = vbk$scn_mntline(l_line, l_len, l_cont, &l_ln)) )
 			continue;
 
-		/* After the optional fields, " - ": the type and the source */
-		if ( !(l_dash = strstr(l_line, " - ")) || (2 != sscanf(l_dash + 3, "%63s %4095s", l_m.fstype, l_m.source)) )
-			continue;
+		vbk$strcpy(sizeof(l_m.root), l_m.root, l_ln.root);
+		vbk$strcpy(sizeof(l_m.point), l_m.point, l_ln.point);
+		vbk$strcpy(sizeof(l_m.opts), l_m.opts, l_ln.opts);
+		vbk$strcpy(sizeof(l_m.fstype), l_m.fstype, l_ln.fstype);
+		vbk$strcpy(sizeof(l_m.source), l_m.source, l_ln.source);
 
-		l_m.dev	= makedev(l_ma, l_mi);
+		l_m.dev	= makedev(l_ln.major, l_ln.minor);
 		s_vbk$unescape(l_m.root);
 		s_vbk$unescape(l_m.point);
 		s_vbk$unescape(l_m.source);
+
+		/* Only the device and the point known: the answer, perhaps - then nothing is taken */
+		if ( l_how == 2 )
+			{
+			if ( a_point ? !strcmp(l_m.point, a_point) : (l_m.dev == a_dev) )
+				{
+				$LOG_FAO(STS$K_ERROR, "/proc/self/mountinfo: the mount on !AZ cannot be read in full, it is not taken",
+					l_m.point);
+				l_found	= -1;
+
+				if ( !a_point )
+					break;
+				}
+
+			continue;
+			}
 
 		if ( a_point ? !strcmp(l_m.point, a_point) : ((l_m.dev == a_dev) && !strcmp(l_m.root, "/")) )
 			{
@@ -280,10 +327,10 @@ int		l_status;
 
 	if ( S_ISBLK(l_st.st_mode) )
 		{
-		if ( !s_vbk$findmnt(l_st.st_rdev, NULL, &l_mnt) )
+		if ( 1 != s_vbk$findmnt(l_st.st_rdev, NULL, &l_mnt) )
 			return	$VBKMSG(VBACKUP$_IMGNOTMNT, l_spec);
 		}
-	else if ( !S_ISDIR(l_st.st_mode) || !realpath(l_spec, l_real) || !s_vbk$findmnt(0, l_real, &l_mnt) )
+	else if ( !S_ISDIR(l_st.st_mode) || !realpath(l_spec, l_real) || (1 != s_vbk$findmnt(0, l_real, &l_mnt)) )
 		return	$VBKMSG(VBACKUP$_IMGNOTVOL, l_spec);
 
 	vbk$strcpy(sizeof(a_opts->imgmnt), a_opts->imgmnt, l_mnt.point);

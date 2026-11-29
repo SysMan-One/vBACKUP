@@ -1352,6 +1352,7 @@ that were in the cache stay there.
 %VBACKUP-W-TOODEEP      directories are nested too deep
 %VBACKUP-F-NOMEM        memory cannot be allocated
 %VBACKUP-E-IVQUAL       the value of a qualifier is illegal
+%VBACKUP-I-BADNUM       ... the column where the number goes wrong
 %VBACKUP-E-IVTIME       a time value is illformed
 %VBACKUP-E-CONFQUAL     two qualifiers exclude each other
 %VBACKUP-E-NOPARAM      a parameter is missing

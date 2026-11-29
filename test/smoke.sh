@@ -29,6 +29,11 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-24 : The numbers of X.01-26 ($SCAN_FAO): /BY_OWNER=4294967296
+#						and /VOLUME_SIZE=4GX refused with BADNUM and the column,
+#						a junk VBACKUP_PREFETCH warned of and the save done;
+#						/GROUP_SIZE=010 is still octal 8 (CLI$K_NUM).
+#
 #		27-OCT-2026	CLD	X-23 : The page cache behind the read-ahead is not looked at
 #						when the scratch is on tmpfs: its pages cannot be
 #						dropped (GGW2, X01-25).
@@ -669,6 +674,21 @@ $VB > /dev/null 2>&1
 check '[ $? = 0 ]' "no parameters: the summary, completion code 0"
 $VB src/tree x2.bck /BLOCK_SIZE=1000 > bs.log 2>&1
 check '[ $? = 2 ] && grep -q IVQUAL bs.log' "/BLOCK_SIZE=1000 accepted"
+
+#	X.01-26: the numbers parsed by $SCAN_FAO - a user ID that wrapped to root and a junk suffix refused with the
+#	column (BADNUM); a junk variable of the environment warned of, the default taken, the save done; /GROUP_SIZE
+#	is CLI$K_NUM, octal to the CLI: 010 is 8, as before
+$VB src/tree x3.bck /BY_OWNER=4294967296 > bn.log 2>&1
+check '[ $? = 2 ] && grep -q "IVQUAL, Value: 4294967296, Qualifier: /BY_OWNER" bn.log && grep -q "BADNUM, Column: 1 - the number is out of range" bn.log && [ ! -e x3.bck ]' "/BY_OWNER=4294967296 not refused at column 1: $(cat bn.log)"
+$VB src/tree x6.bck /GROUP_SIZE=010 > bn.log 2>&1
+l_rc=$?; $VB x6.bck /LIST > x6.lst 2>&1
+check '[ $l_rc = 0 ] && grep -q "^Group size: *8$" x6.lst' "/GROUP_SIZE=010 is not 8 any more: $(cat bn.log; grep -i group x6.lst)"
+rm -f x6.bck*
+$VB src/tree x4.bck /VOLUME_SIZE=4GX > bn.log 2>&1
+check '[ $? = 2 ] && grep -q "BADNUM, Column: 2 - junk after the value" bn.log' "/VOLUME_SIZE=4GX not refused at column 2: $(cat bn.log)"
+VBACKUP_PREFETCH=4x $VB src/tree x5.bck > bn.log 2>&1
+check '[ $? = 0 ] && grep -q "VBACKUP_PREFETCH=\"4x\": column 2" bn.log && [ -s x5.bck ]' "VBACKUP_PREFETCH=4x: no warning, or no save: $(cat bn.log)"
+rm -f x5.bck
 
 #	The words of the command: a third parameter, qualifiers glued to one, wildcards, .sav
 $VB src/tree w1.sav .log > w1.log 2>&1

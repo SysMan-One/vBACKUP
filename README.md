@@ -341,8 +341,9 @@ the catalog.
 
 ## Build
 
-Requires StarLet 1.6 or later; HELP 1.0 (optional) for `/HELP` and the
-help libraries.
+Requires StarLet 1.9.1 or later (the numbers of the qualifiers and of the
+environment and the lines of `/proc` are parsed by its `$SCAN_FAO`); HELP 1.0
+(optional) for `/HELP` and the help libraries.
 
     $ cmake -S . -B build
     $ cmake --build build

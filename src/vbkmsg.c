@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKMSG"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -19,6 +19,10 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		BADNUM: after IVQUAL, the column of the value where $SCAN_FAO
+**		stopped and what is wrong there.
 **
 **	X01-22		 7-OCT-2026	RRL
 **		NOTINSTREAM: the catalog names a file the record stream does not hold.
@@ -194,7 +198,8 @@ static	EMSG_RECORD	s_msgtab [] = {
 	$VBKREC(VBACKUP$_PARITYERR,	"PARITYERR, Block: !UQ, Volume: !UL - the group beginning here does not agree with its parity: a block of it with a right CRC holds other bytes, nothing of it is rebuilt"),
 	$VBKREC(VBACKUP$_XATTRSKIP,	"XATTRSKIP, File: !AZ - an extended attribute not saved: it cannot be read, or is longer than 64 KB (on Windows: a stream)"),
 	$VBKREC(VBACKUP$_ZCHECK,	"ZCHECK, Offset: !UQ - a record compressed did not decompress to the same octets: it is stored uncompressed (a fault of VBACKUP: report it)"),
-	$VBKREC(VBACKUP$_NOTINSTREAM,	"NOTINSTREAM, File: !AZ - not restored: the catalog has it, the record stream does not, though no block was lost")
+	$VBKREC(VBACKUP$_NOTINSTREAM,	"NOTINSTREAM, File: !AZ - not restored: the catalog has it, the record stream does not, though no block was lost"),
+	$VBKREC(VBACKUP$_BADNUM,	"BADNUM, Column: !UL - !AZ")
 	};
 
 static	EMSG_RECORD_DESC	s_msgdsc = {

@@ -1359,6 +1359,7 @@ CONVERT в последовательный файл.
 %VBACKUP-W-TOODEEP      слишком глубокая вложенность каталогов
 %VBACKUP-F-NOMEM        не хватает памяти
 %VBACKUP-E-IVQUAL       недопустимое значение квалификатора
+%VBACKUP-I-BADNUM       ... колонка, где число неверно
 %VBACKUP-E-IVTIME       неправильно записано время
 %VBACKUP-E-CONFQUAL     квалификаторы исключают друг друга
 %VBACKUP-E-NOPARAM      не хватает параметра

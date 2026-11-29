@@ -3,7 +3,7 @@
 ## User's Guide
 
     Order Number:       VBACKUP-UG-0125
-    Software Version:   VBACKUP Version X01-25
+    Software Version:   VBACKUP Version X.01-26
     Operating System:   Linux (x86_64, aarch64); Windows (x86_64) for vbackup.exe, vbkx.exe and the WCX plugin
     Revision/Update:    This manual supersedes the VBACKUP Utility Reference Manual of Version X01-23.
     Date:               27-OCT-2026
@@ -238,7 +238,7 @@ lists it; the third restores it into `/tmp/restore`.
 | Operating system | Linux, x86_64 or aarch64 |
 | Compiler | A C11 compiler (GCC) |
 | Build | CMake 3.16 or later, make |
-| Libraries | StarLet 1.6 or later (required); HELP 1.0 or later (optional: `/HELP` and the help libraries) |
+| Libraries | StarLet 1.9.1 or later (required); HELP 1.0 or later (optional: `/HELP` and the help libraries) |
 | Optional | Go and Rust for `vbkx-go` and `vbkx-rs`; MinGW-w64 and wine for `vbkx.exe` and `vbackup.exe`; Midnight Commander or far2l for their plugins |
 
 Nothing else is needed at run time beyond the C library: VBACKUP links no compression nor crypto
@@ -249,8 +249,8 @@ library.
 Install StarLet (and HELP) first, from their kits. Then:
 
 ```
-# tar xzf vbackup-X01-25.tar.gz
-# cd vbackup-X01-25
+# tar xzf vbackup-X.01-26.tar.gz
+# cd vbackup-X.01-26
 # cmake -S . -B build
 # cmake --build build -j
 # (cd build && ctest)
@@ -3119,13 +3119,13 @@ vbkx-rs and vbkx-pl.
 |---|---|
 | `VBACKUP_KEY_FILE` | The key file of an encrypted saveset when `/KEY_FILE` is not given (*vbkx*, *extractors*, plugins). |
 | `VBACKUP_NOPROMPT` | `1` - never ask for a passphrase at the terminal; without a key file the result is NOKEY. Set by the file manager plugins (*vbkx*). |
-| `VBACKUP_KDFITER` | The PBKDF2 iteration count of a save `/ENCRYPT`, at least 1000; values below are ignored. For tests only - do not lower it for real savesets. The count is stored in the saveset. |
+| `VBACKUP_KDFITER` | The PBKDF2 iteration count of a save `/ENCRYPT`, at least 1000; values below are ignored. A value that is not a whole decimal number (junk, a blank, a `+`), or one beyond 4294967295, is reported on the standard error with its column and the default is used. For tests only - do not lower it for real savesets. The count is stored in the saveset. |
 | `VBACKUP_NOSIMD` | `1` - compute the parity of `/PARITY` by the portable code even where the processor has vector instructions for it (AVX2, SSSE3 on x86; NEON on aarch64); for trouble-shooting. |
 | `VBACKUP_NOHWCRYPTO` | `1` - compute SHA-256 by the portable code even where the processor has instructions for it (aarch64); for trouble-shooting. |
-| `VBACKUP_CTHREADS` | The threads of the encryption and of the decompression of a restore, `/COMPARE`, `/VERIFY` (X01-23), the caller included: the number of processors by default, at most 8; `1` - none. |
-| `VBACKUP_ZTHREADS` | The threads that compress a save `/DATA_FORMAT=COMPRESSED`: the number of processors by default, at most 8; `1` or less - none. |
+| `VBACKUP_CTHREADS` | The threads of the encryption and of the decompression of a restore, `/COMPARE`, `/VERIFY` (X01-23), the caller included: the number of processors by default, at most 8; `1` - none. A value that is not a whole decimal number (junk, a blank, a `+`), or one out of range (beyond 2147483647; such a value used to mean "the most"), is reported on the standard error with its column and the default is used. |
+| `VBACKUP_ZTHREADS` | The threads that compress a save `/DATA_FORMAT=COMPRESSED`: the number of processors by default, at most 8; `1` or less - none. A value that is not a whole decimal number (junk, a blank, a `+`), or one out of range (beyond 2147483647; such a value used to mean "the most"), is reported on the standard error with its column and the default is used. |
 | `VBACKUP_PIPELINE` | `0` - the saveset is written without the writer thread, for trouble-shooting. The hints to the page cache stay; the saveset is the same. |
-| `VBACKUP_PREFETCH` | The threads that read the next files ahead in a save or a copy: 8 by default, at most 64; `0` - none. More may help on NFS or a slow network disk, fewer on a single slow hard disk. |
+| `VBACKUP_PREFETCH` | The threads that read the next files ahead in a save or a copy: 8 by default, at most 64; `0` - none. More may help on NFS or a slow network disk, fewer on a single slow hard disk. A value that is not a whole decimal number (junk, a blank, a `+`), or one out of range (beyond 2147483647; such a value used to mean "the most"), is reported on the standard error with its column and the default is used. |
 | `VBACKUP_RSH` | The command that starts VBACKUP on another node for *node*`::`*file* (Section 3.10), in place of `ssh`. It is run as *command* *node* *remote-command*, the way ssh is. |
 | `VBACKUP_HELPLIB` | The help library used by `/HELP`. |
 | `HOME` | The directory of the default journal of a user other than root. |
@@ -3209,6 +3209,22 @@ delete could not be deleted. The data of the file is restored.
 root, or give `/OWNER=DEFAULT`; give `/NOXATTRS` if the extended attributes
 are not wanted. Some attributes cannot be held by the target file system
 (for example, ACLs on vfat).
+
+---
+
+**BADNUM**, Column: *n* - *what is wrong*
+
+**Facility:** VBACKUP. **Severity:** Informational.
+
+**Explanation:** Follows IVQUAL when the value of a qualifier is not a number
+of the form the qualifier takes, and says where: *n* is the column of the value
+(1 - its first character), *what is wrong* - `not a decimal number`, `junk
+after the value`, `the number is out of range`, `the value is cut short`.
+`/VOLUME_SIZE` is decimal digits, then K, M, G or T and an optional B, and must
+fit 64 bits once multiplied. A numeric `/BY_OWNER` is decimal digits, up to
+4294967295. Neither takes a sign or a blank.
+
+**User Action:** Correct the value at that column.
 
 ---
 
@@ -3728,6 +3744,8 @@ name with `.bck` or `.sav`, or give `/SAVE_SET`.
 **Explanation:** The value of a qualifier is not legal: `/BLOCK_SIZE` outside
 8192 to 1048576 or not a multiple of 512; `/GROUP_SIZE` above 100;
 `/VOLUME_SIZE` not a size or less than (group size + 3) x block size;
+`/VOLUME_SIZE` or a numeric `/BY_OWNER` with a sign, a blank or anything
+after the value (followed by BADNUM);
 `/BY_OWNER` or `/OWNER` naming an unknown user; `/DATA_FORMAT` with an unknown
 keyword.
 

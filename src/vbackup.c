@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBACKUP"
-#define	__IDENT__	"X01-25"
-#define	__REV__		"1.25.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -40,6 +40,18 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		/VOLUME_SIZE and /BY_OWNER (strings to the CLI) parsed by $SCAN_FAO
+**		of StarLet 1.9.1 (VBKSCN.C), not by strtoull()/strtoul(): a junk
+**		suffix, a sign, a blank and a size that does not fit 64 bits once
+**		multiplied (it was shifted out) refused; a user ID above 4294967295
+**		(it wrapped: 4294967296 was root), a sign, a blank refused.  IVQUAL
+**		as before, then BADNUM with the column.  /BLOCK_SIZE, /GROUP_SIZE,
+**		/PARITY and /LEVEL stay with strtoull(.., 0): they are CLI$K_NUM,
+**		which the CLI has already checked whole, in its own language of
+**		decimal, 0x hexadecimal and 0 octal.  The identification in the
+**		form X.aa-bb.
 **
 **	X01-25		20-OCT-2026	RRL
 **		Stage 21: the releases by GitHub Actions - .github/workflows/
@@ -176,6 +188,7 @@
 #include	<grp.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 /*
 **  Indices of the qualifier table; the table is kept in exactly this order
@@ -479,36 +492,20 @@ unsigned	l_state = 0;
 
 
 /*
-**  A size with an optional binary suffix K, M, G, T
+**  A value of a qualifier that $SCAN_FAO refused (VBKSCN.C): IVQUAL as for
+**  any bad value, then BADNUM - the column and what is wrong there
 */
-static	int	s_vbk$cvtsize	(
+static	int	s_vbk$badnum	(
 	const	char *		a_str,
-		uint64_t *	a_size
+	const	char *		a_qual,
+		int		a_sts,
+		size_t		a_pos
 			)
 {
-char *		l_end;
-uint64_t	l_v;
+	$VBKMSG(VBACKUP$_IVQUAL, a_str, a_qual);
+	$VBKMSG(VBACKUP$_BADNUM, (unsigned) a_pos + 1, vbk$scn_why(a_sts));
 
-	errno	= 0;
-	l_v	= strtoull(a_str, &l_end, 10);
-
-	if ( errno || (l_end == a_str) )
-		return	STS$K_ERROR;
-
-	switch ( *l_end )
-		{
-		case	'k':	case	'K':	l_v <<= 10;	l_end++;	break;
-		case	'm':	case	'M':	l_v <<= 20;	l_end++;	break;
-		case	'g':	case	'G':	l_v <<= 30;	l_end++;	break;
-		case	't':	case	'T':	l_v <<= 40;	l_end++;	break;
-		}
-
-	if ( *l_end && strcasecmp(l_end, "B") )
-		return	STS$K_ERROR;
-
-	*a_size	= l_v;
-
-	return	STS$K_SUCCESS;
+	return	VBACKUP$_IVQUAL;
 }
 
 
@@ -570,7 +567,8 @@ static	int	s_vbk$options	(
 {
 char		l_str [VBACKUP$K_SZ_PATH];
 uint64_t	l_v;
-int		l_neg;
+size_t		l_pos;
+int		l_neg, l_sts;
 ASC		l_val;
 
 	if ( 1 & s_vbk$getstr(a_clictx, VBACKUP$K_QUAL_BLOCK_SIZE, l_str, sizeof(l_str)) )
@@ -609,7 +607,10 @@ ASC		l_val;
 
 	if ( 1 & s_vbk$getstr(a_clictx, VBACKUP$K_QUAL_VOLUME_SIZE, l_str, sizeof(l_str)) )
 		{
-		if ( !(1 & s_vbk$cvtsize(l_str, &l_v)) || (l_v < ((uint64_t) (a_opts->grpsz + a_opts->parity + 2) * a_opts->bsize)) )
+		if ( !(1 & (l_sts = vbk$scn_size(l_str, strlen(l_str), &l_v, &l_pos))) )
+			return	s_vbk$badnum(l_str, "VOLUME_SIZE", l_sts, l_pos);
+
+		if ( l_v < ((uint64_t) (a_opts->grpsz + a_opts->parity + 2) * a_opts->bsize) )
 			return	$VBKMSG(VBACKUP$_IVQUAL, l_str, "VOLUME_SIZE");
 
 		a_opts->volsize	= (l_v / a_opts->bsize) * a_opts->bsize;
@@ -702,16 +703,13 @@ ASC		l_val;
 	if ( 1 & s_vbk$getstr(a_clictx, VBACKUP$K_QUAL_BY_OWNER, l_str, sizeof(l_str)) )
 		{
 		struct passwd	*l_pw = getpwnam(l_str);
-		char		*l_end;
 
+		/* Not a user name: a user ID, decimal, that fits uid_t (no wrap-around to another user) */
 		if ( l_pw )
 			a_opts->byowner	= l_pw->pw_uid;
-		else	{
-			a_opts->byowner	= (uid_t) strtoul(l_str, &l_end, 10);
-
-			if ( *l_end || (l_end == l_str) )
-				return	$VBKMSG(VBACKUP$_IVQUAL, l_str, "BY_OWNER");
-			}
+		else if ( 1 & (l_sts = vbk$scn_dec(l_str, strlen(l_str), UINT32_MAX, &l_v, &l_pos)) )
+			a_opts->byowner	= (uid_t) l_v;
+		else	return	s_vbk$badnum(l_str, "BY_OWNER", l_sts, l_pos);
 
 		a_opts->hasowner = 1;
 		}

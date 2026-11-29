@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPRE"
-#define	__IDENT__	"X01-04"
-#define	__REV__		"1.4.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -51,6 +51,14 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26		29-NOV-2026	RRL
+**		VBACKUP_PREFETCH parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1), not
+**		by strtol(): a signed decimal and nothing else, -2147483648 to
+**		2147483647.  A value out of that range (99999999999 was clamped to the
+**		most threads) and a junk value ("abc", "4x", " 4", "+4", read as
+**		its leading number or as 0) - 0 turned the read-ahead off; now it is logged with its
+**		column and the default stands.
+**
 **	X01-04		 4-OCT-2026	RRL
 **		The read of a head bounded by the buffer, and kept out of line,
 **		for the eyes of a fortified glibc (Ubuntu gcc 13, a false
@@ -72,6 +80,7 @@
 #include	<sys/uio.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_PREDEF	8			/* Workers by default				*/
 #define	VBK$K_PREMAXTHR	64			/* ... at most					*/
@@ -348,11 +357,12 @@ void	vbk$pre_start	(
 VBK$PRE *	l_pre;
 const char *	l_env = getenv("VBACKUP_PREFETCH");
 long		l_n = VBK$K_PREDEF;
+int64_t		l_v;
 
 	a_opts->pre	= NULL;
 
-	if ( l_env && *l_env )
-		l_n	= strtol(l_env, NULL, 10);
+	if ( 1 & vbk$scn_env("VBACKUP_PREFETCH", l_env, INT32_MIN, INT32_MAX, &l_v) )
+		l_n	= (long) l_v;
 
 	if ( l_n <= 0 )
 		return;

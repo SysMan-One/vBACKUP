@@ -14,6 +14,12 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-25 : StarLet 1.9.1 or later is asked for: lib/vbkscn.c parses
+#					the numbers of the qualifiers and of the environment and
+#					the lines of /proc by its $SCAN_FAO (scanfao.c, 1.9.0,
+#					with the skip prefix and the word end of 1.9.1); scanfao.c
+#					compiled into vbackup.exe with the rest of StarLet.
+#
 #		12-NOV-2026	CLD	X-24 : The form X.aa-bb[ECOcc] is checked strictly: two
 #					digits in every field, X.01-24ECO3 is refused; the
 #					older Xaa-bb[ECOc] as it was.
@@ -206,7 +212,8 @@ endif()
 #	default the newest ../starlet-<version> beside this tree): an installed StarLet
 #	is a library of Linux.
 #
-set(VBACKUP_WINLIB lib/vbkfmt.c lib/vbkwrt.c lib/vbkrd.c lib/vbklz4.c lib/vbkdfl.c lib/vbklzm.c lib/vbkcrp.c lib/vbkvms.c lib/vbkrs.c lib/vbkpar.c)
+set(VBACKUP_WINLIB lib/vbkfmt.c lib/vbkwrt.c lib/vbkrd.c lib/vbklz4.c lib/vbkdfl.c lib/vbklzm.c lib/vbkcrp.c lib/vbkvms.c lib/vbkrs.c lib/vbkpar.c
+	lib/vbkscn.c)
 set(VBACKUP_WINSRC src/vbackup.c src/vbkmsg.c src/vbkatr.c src/vbkwlk.c src/vbksav.c src/vbkrst.c src/vbklst.c src/vbkcmp.c
 	src/vbkhlp.c src/vbkhsh.c src/vbkjnl.c src/vbkcpy.c src/vbkzpl.c src/vbkkey.c src/vbkxfr.c src/vbkrsh.c src/vbkvms.c src/vbkosw.c)
 
@@ -250,8 +257,16 @@ if ( WIN32 )
 		return()
 	endif()
 
+	#	scanfao.c came with StarLet 1.9.0, its skip prefix and word end with 1.9.1: an older kit cannot build vbackup.exe
+	if ( NOT EXISTS ${VBACKUP_STARLET_SRC}/scanfao.c )
+		message(STATUS "VBACKUP: Windows - vbkx.exe and the WCX plugin alone: ${VBACKUP_STARLET_SRC} is older than StarLet 1.9.1 (no scanfao.c)")
+
+		return()
+	endif()
+
 	#	StarLet as it is: its few gaps on Windows are filled by win/vbkwcrt.h, put in front
-	add_library(vbkstarletw STATIC ${VBACKUP_STARLET_SRC}/utility_routines.c ${VBACKUP_STARLET_SRC}/cli_routines.c ${VBACKUP_STARLET_SRC}/starlet.c)
+	add_library(vbkstarletw STATIC ${VBACKUP_STARLET_SRC}/utility_routines.c ${VBACKUP_STARLET_SRC}/cli_routines.c ${VBACKUP_STARLET_SRC}/starlet.c
+	${VBACKUP_STARLET_SRC}/scanfao.c)
 	target_include_directories(vbkstarletw PUBLIC ${VBACKUP_STARLET_SRC} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/win/inc)
 	target_compile_definitions(vbkstarletw PRIVATE _FILE_OFFSET_BITS=64 NDEBUG)
 	target_compile_options(vbkstarletw PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/win/vbkwcrt.h -w)
@@ -318,8 +333,11 @@ else()
 	message(STATUS "VBACKUP: /HELP answered by the summary built into the image")
 endif()
 
-#	StarLet - required, installed: CLI$, $PUTMSG/FAO, CRC-32, pattern match
-find_package(StarLet 1.6 REQUIRED CONFIG)
+#	StarLet - required, installed: CLI$, $PUTMSG/FAO, CRC-32, pattern match; from
+#	X.01-26 the 1.9.1 delivery or later: the texts read from outside are parsed by
+#	its SCAN_FAO (lib/vbkscn.c), new in 1.9.0, with the skip prefix and the word
+#	end of 1.9.1
+find_package(StarLet 1.9.1 REQUIRED CONFIG)
 
 #	The writer thread of the saveset core - libc itself on a current glibc
 find_package(Threads REQUIRED)
@@ -340,7 +358,8 @@ add_library(vbkcore STATIC
 	lib/vbkcrp.c
 	lib/vbkvms.c
 	lib/vbkrs.c
-	lib/vbkpar.c)
+	lib/vbkpar.c
+	lib/vbkscn.c)
 
 target_include_directories(vbkcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 target_link_libraries(vbkcore PUBLIC StarLet::starlet Threads::Threads PRIVATE vbackup_options)

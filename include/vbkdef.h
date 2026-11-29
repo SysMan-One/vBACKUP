@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X01-22"
+#define	__IDENT__	"X.01-26"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.22.0"
+#define	__REV__		"1.26.0"
 #endif
 
 /*
@@ -30,6 +30,10 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		BADNUM: the column of a qualifier value that $SCAN_FAO refused, and
+**		what is wrong there; it follows IVQUAL.
 **
 **	X01-22		 7-OCT-2026	RRL
 **		NOTINSTREAM: a file of the catalog whose records the stream does not
@@ -224,6 +228,7 @@ enum	{
 	VBACKUP$K_MSG_XATTRSKIP,		/* An extended attribute (a stream) not saved	*/
 	VBACKUP$K_MSG_ZCHECK,			/* A record compressed did not come back	*/
 	VBACKUP$K_MSG_NOTINSTREAM,		/* A file of the catalog not in the stream	*/
+	VBACKUP$K_MSG_BADNUM,			/* ... of IVQUAL: the column, what is wrong	*/
 
 	VBACKUP$K_MSG_MAX
 	};
@@ -330,6 +335,7 @@ enum	{
 #define	VBACKUP$_XATTRSKIP	$VBKSTS(VBACKUP$K_MSG_XATTRSKIP,	STS$K_WARN)
 #define	VBACKUP$_ZCHECK		$VBKSTS(VBACKUP$K_MSG_ZCHECK,		STS$K_WARN)
 #define	VBACKUP$_NOTINSTREAM	$VBKSTS(VBACKUP$K_MSG_NOTINSTREAM,	STS$K_ERROR)
+#define	VBACKUP$_BADNUM		$VBKSTS(VBACKUP$K_MSG_BADNUM,		STS$K_INFO)
 
 /*
 **  A diagnostic is signalled by $VBKMSG: $PUTMSG_FAO of StarLet under the

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKZPL"
-#define	__IDENT__	"X01-21"
-#define	__REV__		"1.21.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -40,6 +40,14 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26		29-NOV-2026	RRL
+**		VBACKUP_ZTHREADS parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1), not
+**		by strtol(): a signed decimal and nothing else, -2147483648 to
+**		2147483647.  A value out of that range (99999999999 was clamped to the
+**		most threads) and a junk value ("abc", "4x", " 4", "+4", read as
+**		its leading number or as 0) - 0 left the compression to the save itself; now it is logged with its
+**		column and the default stands.
+**
 **	X01-21		 7-OCT-2026	RRL
 **		VBK$ZP_SOLID: the records of a group of small files packed by a worker
 **		as one, written by the routine of the save in its turn - a SOLID record,
@@ -68,6 +76,7 @@
 #include	<pthread.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_ZPMAXTHR	8			/* Workers at most				*/
 #define	VBK$K_ZPMAXSLOT	128			/* Slots of the ring at most			*/
@@ -410,9 +419,10 @@ struct vbk_zp_t *	vbk$zp_start	(
 VBK$ZP *	l_zp;
 const char *	l_env = getenv("VBACKUP_ZTHREADS");
 long		l_n = sysconf(_SC_NPROCESSORS_ONLN);
+int64_t		l_v;
 
-	if ( l_env && *l_env )
-		l_n	= strtol(l_env, NULL, 10);
+	if ( 1 & vbk$scn_env("VBACKUP_ZTHREADS", l_env, INT32_MIN, INT32_MAX, &l_v) )
+		l_n	= (long) l_v;
 
 	if ( l_n <= 1 )
 		return	NULL;

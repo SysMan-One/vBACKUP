@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPHY"
-#define	__IDENT__	"X01-07"
-#define	__REV__		"1.7.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -42,6 +42,20 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26		29-NOV-2026	RRL
+**		/proc/self/mountinfo and /proc/swaps parsed by $SCAN_FAO of StarLet
+**		1.9.1 (VBK$SCN_MNTSTATE, VBK$SCN_WORD), not by sscanf(): the mount
+**		IDs and the device must be numbers, the blanks single, where the
+**		kernel puts them.  A line that cannot be read in full (a mount point
+**		or options longer than their place, which sscanf() split) is logged
+**		with the column and is NEVER taken for "not mounted": when its device
+**		is this one, or cannot be read either, the device counts as mounted
+**		read-write and is refused; so is the head of a line longer than the
+**		8 KB buffer (its options may be cut), and so is any device when the
+**		mount table cannot be opened.  The tail of an overlong line is not
+**		taken for a line of its own.  A file name of /proc/swaps longer than 4095
+**		bytes is not swap (it was cut, and the stat() of the cut name failed).
+**
 **	X01-07		 5-OCT-2026	RRL
 **		Texts made by FAO; PHYSSUMM always.
 **
@@ -67,6 +81,7 @@
 #include	<linux/fs.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_PHYMAXDEV	256			/* A device and its partitions			*/
 
@@ -135,24 +150,40 @@ static	int	s_vbk$mounted	(
 			)
 {
 FILE *		l_f;
-char		l_line [8192];
-int		l_state = 0;
+char		l_line [8192], l_mnt [VBACKUP$K_SZ_PATH];
+size_t		l_len;
+int		l_state = 0, l_this, l_cont = 0;
 
+	/* No mount table, no answer: the device counts as mounted read-write, never as free */
 	if ( !(l_f = fopen("/proc/self/mountinfo", "re")) )
-		return	0;
+		{
+		$VBKFAOB(a_where, a_wsz, "(/proc/self/mountinfo cannot be opened, errno: !SL)", errno);
+
+		return	2;
+		}
 
 	while ( fgets(l_line, sizeof(l_line), l_f) )
 		{
-		unsigned	l_ma, l_mi;
-		char		l_mnt [4096], l_opts [1024];
+		/* The rest of a line longer than the buffer is no line of its own */
+		l_len	= strlen(l_line);
 
-		if ( 4 != sscanf(l_line, "%*s %*s %u:%u %*s %4095s %1023s", &l_ma, &l_mi, l_mnt, l_opts) )
+		if ( l_cont )
+			{
+			l_cont	= (l_len > 0) && (l_line [l_len - 1] != '\n');
+			continue;
+			}
+
+		l_cont	= (l_len > 0) && (l_line [l_len - 1] != '\n');
+
+		/*
+		**  A line that cannot be read is never "not mounted" for this device: VBK$SCN_MNTSTATE.
+		**  The head of a line longer than the buffer (no LF in it) is such a line: its options
+		**  may be cut ("rw" read as "r"), only its device counts.
+		*/
+		if ( !(l_this = vbk$scn_mntstate(l_line, l_len, l_cont, major(a_dev), minor(a_dev), l_mnt, sizeof(l_mnt))) )
 			continue;
 
-		if ( makedev(l_ma, l_mi) != a_dev )
-			continue;
-
-		if ( !strncmp(l_opts, "rw", 2) && ((l_opts [2] == ',') || !l_opts [2]) )
+		if ( l_this == 2 )
 			{
 			l_state	= 2;
 			vbk$strcpy(a_wsz, a_where, l_mnt);
@@ -208,7 +239,7 @@ int		l_held = 0;
 			char		l_spec [4096];
 			struct stat	l_st;
 
-			if ( (1 == sscanf(l_line, "%4095s", l_spec)) && (l_spec [0] == '/') && !stat(l_spec, &l_st)
+			if ( (1 & vbk$scn_word(l_line, strlen(l_line), l_spec, sizeof(l_spec), NULL)) && (l_spec [0] == '/') && !stat(l_spec, &l_st)
 				&& S_ISBLK(l_st.st_mode) && (l_st.st_rdev == a_dev) )
 				{
 				vbk$strcpy(a_wsz, a_what, "swap");

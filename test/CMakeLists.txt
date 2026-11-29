@@ -8,6 +8,8 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-22 : SCAN, lib/vbkscn.c against the code it replaced.
+#
 #		27-OCT-2026	CLD	X-21 : The scratch trees under VBACKUP_TESTDIR: TMPDIR at the
 #					time of the configuration, else the build tree - a /tmp
 #					of tmpfs is too small for them on a small board.
@@ -183,3 +185,9 @@ add_test(NAME plugins
 		VBKX=$<TARGET_FILE:vbkx>
 		SCRATCH=${VBACKUP_TESTDIR}/plugins.d
 		sh ${CMAKE_CURRENT_SOURCE_DIR}/plugins.sh)
+
+#	SCAN: the texts of lib/vbkscn.c ($SCAN_FAO) against the old strtoul/strtol/sscanf code, the corpora
+#	of test/scan.c and the /proc/self/mountinfo and /proc/swaps of this machine
+add_executable(scan scan.c)
+target_link_libraries(scan PRIVATE vbkcore vbackup_options)
+add_test(NAME scan COMMAND scan)

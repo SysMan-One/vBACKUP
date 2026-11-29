@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKKEY"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -32,6 +32,14 @@
 **  CREATION DATE:  5-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBACKUP_KDFITER parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1),
+**		not by strtoul(): decimal, 0 to 4294967295, the whole value.  A junk
+**		value is logged with its column (it was read as its leading number,
+**		"-5" on a 32-bit target as 4294967291 iterations); the default
+**		stands.  A value below the least a reader takes is still ignored
+**		without a word, as the manual says.
 **
 **	X01-22		 6-OCT-2026	RRL
 **		An ETRAILER that fails its TAG: the saveset is read without its catalog,
@@ -69,6 +77,7 @@
 #include	"vbkdef.h"
 #include	"vbkrd.h"
 #include	"vbkcrp.h"
+#include	"vbkscn.h"
 
 static	char		s_pass [VBK$K_PASSMAX + 2];	/* The passphrase of this command	*/
 static	size_t		s_plen;
@@ -394,9 +403,9 @@ int		l_fd, l_n, l_m;
 uint32_t	vbk$key_iter	(void)
 {
 const char *	l_env = getenv("VBACKUP_KDFITER");
-unsigned long	l_n;
+int64_t		l_n;
 
-	if ( l_env && *l_env && ((l_n = strtoul(l_env, NULL, 10)) >= VBK$K_KDFMIN) && (l_n <= 0xFFFFFFFFUL) )
+	if ( (1 & vbk$scn_env("VBACKUP_KDFITER", l_env, 0, UINT32_MAX, &l_n)) && (l_n >= VBK$K_KDFMIN) )
 		return	(uint32_t) l_n;
 
 	return	VBK$K_KDFITER;
