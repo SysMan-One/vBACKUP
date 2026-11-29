@@ -2200,7 +2200,9 @@ Listing qualifier.
 `VMS` is the listing described under `/BRIEF` and `/FULL`. `LS` prints, with
 no summary, one line per file like `ls -l` - mode, link count, owner,
 group, size, date and time (`mm-dd-yyyy hh:mm:ss`), the full stored name
-and, for a symbolic link, `-> target`. It is meant for programs; the
+and, for a symbolic link, `-> target`; a further name of a hard link is
+listed as a regular file followed by `-> ` and the first stored name of the
+file (the hard link form of the Midnight Commander extfs). It is meant for programs; the
 Midnight Commander plugin reads it.
 
 **Example**

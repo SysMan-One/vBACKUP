@@ -29,6 +29,10 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-25 : The hard link line of /FORMAT=LS wants the mode of the file
+#						(stat -c %A), not a fixed -rw-r--r--: under umask 002 the
+#						check failed with the listing right.
+#
 #		29-NOV-2026	RRL	X-24 : The numbers of X.01-26 ($SCAN_FAO): /BY_OWNER=4294967296
 #						and /VOLUME_SIZE=4GX refused with BADNUM and the column,
 #						a junk VBACKUP_PREFETCH warned of and the save done;
@@ -200,7 +204,11 @@ check '! grep -q nodump.txt list.txt' "list: a nodump file was saved"
 $VB x.bck /LIST /FORMAT=LS > ls.txt
 check 'grep -q "^lrwxrwxrwx .* tree/link -> a.txt$" ls.txt' "list /FORMAT=LS: symlink line"
 check 'grep -q "^-rwsr-xr-x .* tree/big.bin$" ls.txt' "list /FORMAT=LS: setuid file line"
-check 'grep -Eq "^-rw-r--r-- +2 .* [0-9]{2}-[0-9]{2}-[0-9]{4} [0-9:]{8} tree/sub/hard -> tree/a.txt$" ls.txt' "list /FORMAT=LS: hard link line"
+#	The mode as ls -l prints it for the file itself: it comes from the umask of the run, not a fixed -rw-r--r--
+l_mode=$(stat -c %A src/tree/sub/hard)
+check 'grep -Eq "^$l_mode +2 .* [0-9]{2}-[0-9]{2}-[0-9]{4} [0-9:]{8} tree/sub/hard -> tree/a.txt$" ls.txt' \
+	"list /FORMAT=LS: hard link line (want mode $l_mode, 2 links)
+$(grep ' tree/sub/hard' ls.txt)"
 
 $VB x.bck /LIST /FULL > full.txt
 check 'grep -q "Checksum:" full.txt' "list /FULL: no checksum"
