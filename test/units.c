@@ -1,6 +1,6 @@
 #define	__MODULE__	"UNITS"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -26,6 +26,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$RD_OPEN of "-" leaves the standard input open on its failures -
+**		not a saveset at all, a first header right over a VHDR block that is
+**		not - and VBK$RD_CLOSE after a good open does too (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		Batch mode over the synthetic saveset, its empty records (the first
@@ -369,6 +375,46 @@ int		l_fd;
 		s_fail++;
 
 	close(l_fd);
+}
+
+
+/*
+**  VBK$RD_OPEN of "-" with <a_name> as the standard input, then VBK$RD_CLOSE
+**  when it opened; <*a_open>: the standard input is still that file after
+**  it.  The standard input of the run is put back.
+*/
+static	int	s_stdin	(
+	const	char *		a_name,
+		int *		a_open
+			)
+{
+VBK$RCTX	l_rctx = {0};
+char		l_spec [1100];
+struct stat	l_st, l_st0;
+int		l_fd, l_save, l_status;
+
+	*a_open	= 0;
+	snprintf(l_spec, sizeof(l_spec), "%s/%s", s_dir, a_name);
+
+	if ( (0 > (l_fd = open(l_spec, O_RDONLY))) || fstat(l_fd, &l_st) || (0 > (l_save = dup(0))) )
+		{
+		$NOTE("open(%s): errno=%d", l_spec, errno);
+
+		return	-1;
+		}
+
+	dup2(l_fd, 0);
+	close(l_fd);
+
+	if ( 1 & (l_status = vbk$rd_open(&l_rctx, "-", NULL, NULL)) )
+		vbk$rd_close(&l_rctx);
+
+	*a_open	= !fstat(0, &l_st0) && (l_st0.st_dev == l_st.st_dev) && (l_st0.st_ino == l_st.st_ino);
+
+	dup2(l_save, 0);
+	close(l_save);
+
+	return	l_status;
 }
 
 
@@ -809,6 +855,44 @@ char		l_spec [1100];
 	$CHECK(vbk$rd_probe(l_spec) == STS$K_SUCCESS, "one.bck not a saveset");
 	snprintf(l_spec, sizeof(l_spec), "%s/one.bck", a_argv [0]);
 	$CHECK(vbk$rd_probe(a_argv [0]) == STS$K_WARN, "the test image taken for a saveset");
+
+	s_begin("VBK$RD_OPEN of \"-\": the standard input is the caller's - left open on a failure and by VBK$RD_CLOSE");
+	{
+	uint8_t	l_b = 0;
+	int	l_fd, l_open, l_status;
+
+	snprintf(l_spec, sizeof(l_spec), "%s/stdin-junk", s_dir);
+
+	if ( 0 <= (l_fd = open(l_spec, O_WRONLY | O_CREAT | O_TRUNC, 0644)) )
+		{
+		$CHECK(100 == write(l_fd, "not a saveset, not a saveset, not a saveset, not a saveset, not a saveset, not a saveset, not a save", 100), "write");
+		close(l_fd);
+		}
+
+	l_status = s_stdin("stdin-junk", &l_open);
+	$CHECK((l_status == STS$K_WARN) && l_open, "not a saveset: status %d, standard input open %d", l_status, l_open);
+
+	/* A good saveset: opened, then closed */
+	$CHECK(1 & s_write("stdin.bck", 4, 0, &l_nvols), "write");
+	snprintf(l_spec, sizeof(l_spec), "%s/stdin.bck", s_dir);
+
+	l_status = s_stdin("stdin.bck", &l_open);
+	$CHECK((l_status == STS$K_SUCCESS) && l_open, "a good saveset, opened and closed: status %d, standard input open %d", l_status, l_open);
+
+	/* The first header right, the VHDR block not: one octet of its payload changed, the checksum left */
+	if ( (0 <= (l_fd = open(l_spec, O_RDWR))) && (1 == pread(l_fd, &l_b, 1, VBK$K_HDRSZ + 40)) )
+		{
+		l_b ^= 0x20;
+		$CHECK(1 == pwrite(l_fd, &l_b, 1, VBK$K_HDRSZ + 40), "pwrite");
+		}
+	else	$CHECK(0, "%s: errno=%d", l_spec, errno);
+
+	if ( l_fd >= 0 )
+		close(l_fd);
+
+	l_status = s_stdin("stdin.bck", &l_open);
+	$CHECK((l_status == STS$K_WARN) && l_open, "the VHDR block damaged: status %d, standard input open %d", l_status, l_open);
+	}
 
 	s_begin("LZ4 block: round trip of runs, text, random, short and empty buffers");
 	{

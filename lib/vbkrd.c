@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRD"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -31,6 +31,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		The standard input ("-") is the caller's: neither VBK$RD_OPEN nor
+**		VBK$RD_CLOSE closes it.  Before, a stream that failed the first header
+**		or the SUMMARY checks, or had no memory, closed it, one whose VHDR
+**		block was wrong left it open, and VBK$RD_CLOSE closed it (TheWorks todo
+**		of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		VBK$RD_OPEN that fails lets go what it has allocated - the table of
@@ -352,6 +359,20 @@ VBK$RVOL *	l_vol = &a_ctx->vols [a_volno - 1];
 
 
 /*
+**  A descriptor of the saveset done with: a file is closed, the standard
+**  input of a stream is the caller's and stays open
+*/
+static	void	s_vbk$fdclose	(
+		VBK$RCTX *	a_ctx,
+		int		a_fd
+			)
+{
+	if ( !a_ctx->isstream && (a_fd >= 0) )
+		vbk$os_close(a_fd);
+}
+
+
+/*
 **  VBK$RD_OPEN gives up before the volumes are open: what it has allocated
 **  so far goes - nothing is left for the caller to release.  The descriptor
 **  is the caller's business, closed or left as the path needs.
@@ -391,7 +412,8 @@ static	int	s_vbk$openfail	(
 **  IMPLICIT INPUTS/OUTPUTS:
 **	Allocates the buffers of the context; VBK$RD_CLOSE releases them.
 **	On a failure nothing is left allocated (VBK$RD_CLOSE is harmless
-**	then, and not needed).
+**	then, and not needed).  The standard input of "-" is the caller's:
+**	it is read, never closed - neither on a failure nor by VBK$RD_CLOSE.
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- the saveset is open and positioned at its start;
@@ -445,7 +467,7 @@ int		l_fd, l_isreg = 0;
 		|| !(1 & vbk$bhdr_peek(l_hdr, &l_bhdr))
 		|| (l_bhdr.bsize < VBK$K_MINBSZ) || (l_bhdr.bsize > VBK$K_MAXBSZ) || (l_bhdr.bsize % VBK$K_BSZALIGN) )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 
 		return	s_vbk$openfail(a_ctx, NULL, STS$K_WARN);
 		}
@@ -455,7 +477,7 @@ int		l_fd, l_isreg = 0;
 
 	if ( (!a_ctx->vols && !(a_ctx->vols = calloc(VBK$K_MAXVOL, sizeof(VBK$RVOL)))) || !(l_blk = malloc(a_ctx->bsize)) )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 		a_ctx->err	= ENOMEM;
 
 		return	s_vbk$openfail(a_ctx, l_blk, STS$K_FATAL);
@@ -481,7 +503,7 @@ int		l_fd, l_isreg = 0;
 		}
 	else if ( !(1 & s_vbk$vhdr(a_ctx, l_fd, 1, l_blk, &l_bhdr)) )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 
 		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
@@ -494,7 +516,7 @@ int		l_fd, l_isreg = 0;
 	if ( (vbk$get16(l_blk + VBK$K_HDRSZ) != VBK$K_RT_SUMMARY) || ((VBK$K_RECHDR + l_reclen) > l_bhdr.paylen)
 		|| !(a_ctx->summary = malloc(l_reclen + 1)) )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 
 		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
@@ -547,7 +569,7 @@ int		l_fd, l_isreg = 0;
 	if ( a_ctx->crypt && ((l_cipher != VBK$K_CIPHER_CC20HS) || (l_kdf != VBK$K_KDF_PBKDF2) || (a_ctx->kdfiter < VBK$K_KDFMIN)
 		|| (l_nsalt != VBK$K_SALTSZ) || (l_ncheck != VBK$K_KEYSZ)) )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 		a_ctx->err	= ENOTSUP;
 
 		return	s_vbk$openfail(a_ctx, l_blk, STS$K_ERROR);
@@ -566,7 +588,7 @@ int		l_fd, l_isreg = 0;
 
 	if ( a_ctx->grpsz > VBK$K_MAXGRP )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 
 		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
@@ -866,9 +888,9 @@ void	vbk$rd_close	(
 		VBK$RCTX *	a_ctx
 			)
 {
-	/* A stream: all its volumes are the one descriptor */
-	if ( a_ctx->vols )
-		for ( uint32_t i = 0; i < (a_ctx->isstream ? 1 : a_ctx->nvols); i++ )
+	/* A stream: all its volumes are the one descriptor, the standard input - the caller's, left open */
+	if ( a_ctx->vols && !a_ctx->isstream )
+		for ( uint32_t i = 0; i < a_ctx->nvols; i++ )
 			if ( a_ctx->vols [i].fd >= 0 )
 				vbk$os_close(a_ctx->vols [i].fd);
 

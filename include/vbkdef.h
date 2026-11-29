@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X.01-26"
+#define	__IDENT__	"X.01-26ECO01"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.26.0"
+#define	__REV__		"1.26.1"
 #endif
 
 /*
@@ -30,6 +30,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$ZP_CALL and VBK$ZP_SOLID take a DROP routine: what lets their
+**		argument go when the ring does not run them (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		BADNUM: the column of a qualifier value that $SCAN_FAO refused, and
@@ -698,9 +703,10 @@ int	vbk$img_restore	(VBK$OPTS *a_opts);
 struct vbk_zp_t *	vbk$zp_start	(VBK$WCTX *a_wctx, int a_level);
 int	vbk$zp_data	(struct vbk_zp_t *a_zp, uint32_t a_fileno, uint64_t a_off, const uint8_t *a_data, uint32_t a_n);
 int	vbk$zp_record	(struct vbk_zp_t *a_zp, uint16_t a_type, const void *a_body, uint32_t a_len, VBK$LOC *a_loc);
-int	vbk$zp_call	(struct vbk_zp_t *a_zp, void (*a_fn) (void *), void *a_arg);
+int	vbk$zp_call	(struct vbk_zp_t *a_zp, void (*a_fn) (void *), void (*a_drop) (void *), void *a_arg);
 int	vbk$zp_solid	(struct vbk_zp_t *a_zp, const uint8_t *a_raw, uint32_t a_len,
-			 void (*a_fn) (void *a_arg, const uint8_t *a_z, uint32_t a_zlen, uint32_t a_codec), void *a_arg);
+			 void (*a_fn) (void *a_arg, const uint8_t *a_z, uint32_t a_zlen, uint32_t a_codec),
+			 void (*a_drop) (void *a_arg), void *a_arg);
 int	vbk$zp_flush	(struct vbk_zp_t *a_zp);
 void	vbk$zp_stop	(struct vbk_zp_t *a_zp, uint64_t *a_nin, uint64_t *a_nout);
 

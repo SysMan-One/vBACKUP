@@ -42,6 +42,13 @@
 **  MODIFICATION HISTORY:
 **
 **	X.01-26		29-NOV-2026	RRL
+**		In the modules (this one unchanged, X.01-26 not yet released): the
+**		ring of the compression lets go every catalog entry and group of
+**		small files it holds when the saveset fails, and the save the entry
+**		of the file in hand (VBKSAV, VBKZPL); the standard input of a saveset
+**		"-" is never closed by the library (VBKRD); vbkx builds at -Og and -Os
+**		with -Werror (TheWorks todos of 29-NOV-2026).
+**
 **		What the command line allocates - the words of a parameter with
 **		qualifiers glued to it, node::file of a remote saveset - is kept
 **		in S_OWNED and freed when the command is over: MAIN is now a frame

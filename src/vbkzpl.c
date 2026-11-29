@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKZPL"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -39,6 +39,15 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		A CALL or a SOLID handed over carries a DROP routine: the ring that
+**		never runs it - the saveset failed (S_VBK$ZWRITE after the failure,
+**		VBK$ZP_STOP for what is still in it) - lets its argument go by DROP.
+**		Before, a CALL argument was let go by free() alone (the buffer of the
+**		catalog entry in it leaked), a SOLID one not at all (the group, its
+**		records and catalog entries leaked; LeakSanitizer, TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		VBACKUP_ZTHREADS parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1), not
@@ -111,6 +120,7 @@ typedef struct vbk_zslot_t
 	uint16_t	type;			/* RECORD					*/
 	VBK$LOC *	loc;			/* RECORD: where it lands, NULL - not wanted	*/
 	void		(*fn) (void *a_arg);	/* CALL						*/
+	void		(*drop) (void *a_arg);	/* CALL, SOLID: lets ARG go when FN/SFN is not run	*/
 	void *		arg;
 } VBK$ZSLOT;
 
@@ -205,6 +215,22 @@ int		l_rc;
 
 
 /*
+**  A CALL or a SOLID that is not to be run: its argument let go by its
+**  DROP routine.  Called in place of the write: at the head of a ring
+**  that has failed, or by VBK$ZP_STOP - no slot is written after it.
+*/
+static	void	s_vbk$zdrop	(
+		VBK$ZSLOT *	a_s
+			)
+{
+	if ( ((a_s->kind == VBK$K_ZK_CALL) || (a_s->kind == VBK$K_ZK_SOLID)) && a_s->drop )
+		a_s->drop(a_s->arg);
+
+	a_s->arg	= NULL;
+}
+
+
+/*
 **  Write the slot at the head - done - into the saveset, in the caller's
 **  thread; the slot is free again
 */
@@ -216,8 +242,13 @@ static	int	s_vbk$zwrite	(
 uint8_t	l_hdr [VBK$K_DATAHDR];
 int	l_status = STS$K_SUCCESS;
 
+	/* The saveset has failed: nothing more is written, nothing more run - what a routine would let go goes */
 	if ( a_zp->failed )
+		{
+		s_vbk$zdrop(a_s);
+
 		return	STS$K_ERROR;
+		}
 
 	switch ( a_s->kind )
 		{
@@ -533,13 +564,16 @@ VBK$ZSLOT *	l_s;
 /*
 **  The records of a group of small files, to be packed by a worker as one;
 **  <a_fn> writes them in their turn - a SOLID of the packed octets, or the
-**  records as they are (<a_z> NULL) - and what follows them
+**  records as they are (<a_z> NULL) - and what follows them.  Taken
+**  (STS$K_SUCCESS): <a_arg> is the ring's, as by VBK$ZP_CALL - <a_fn> or
+**  <a_drop> lets it go.
 */
 int	vbk$zp_solid	(
 	struct	vbk_zp_t *	a_zp,
 	const	uint8_t *	a_raw,
 		uint32_t	a_len,
 		void		(*a_fn) (void *a_arg, const uint8_t *a_z, uint32_t a_zlen, uint32_t a_codec),
+		void		(*a_drop) (void *a_arg),
 		void *		a_arg
 			)
 {
@@ -555,6 +589,7 @@ VBK$ZSLOT *	l_s;
 	l_s->kind	= VBK$K_ZK_SOLID;
 	l_s->len	= a_len;
 	l_s->sfn	= a_fn;
+	l_s->drop	= a_drop;
 	l_s->arg	= a_arg;
 	memcpy(l_s->buf, a_raw, a_len);
 
@@ -565,11 +600,15 @@ VBK$ZSLOT *	l_s;
 
 
 /*
-**  A routine to run in its turn - once everything before it is written
+**  A routine to run in its turn - once everything before it is written.
+**  STS$K_SUCCESS: <a_arg> is the ring's - <a_fn> runs with it, or, if the
+**  saveset fails first, <a_drop> (NULL - nothing to let go).  Otherwise
+**  it stays the caller's.
 */
 int	vbk$zp_call	(
 	struct	vbk_zp_t *	a_zp,
 		void		(*a_fn) (void *),
+		void		(*a_drop) (void *),
 		void *		a_arg
 			)
 {
@@ -580,6 +619,7 @@ VBK$ZSLOT *	l_s;
 
 	l_s->kind	= VBK$K_ZK_CALL;
 	l_s->fn		= a_fn;
+	l_s->drop	= a_drop;
 	l_s->arg	= a_arg;
 
 	s_vbk$zpush(a_zp, l_s, VBK$K_ZS_DONE);
@@ -620,14 +660,13 @@ void	vbk$zp_stop	(
 	for ( unsigned i = 0; i < a_zp->nthr; i++ )
 		pthread_join(a_zp->thr [i], NULL);
 
-	/* What was handed over and not written (a failed saveset) is not run either: CALL arguments are freed */
+	/*
+	**  What was handed over and not written (a failed saveset) is not run
+	**  either: CALL and SOLID arguments let go by their DROP routines.  No
+	**  slot is written after this, so no LOC handed over is written into.
+	*/
 	for ( uint32_t i = 0; i < a_zp->count; i++ )
-		{
-		VBK$ZSLOT *	l_s = &a_zp->slot [(a_zp->head + i) % a_zp->nslot];
-
-		if ( l_s->kind == VBK$K_ZK_CALL )
-			free(l_s->arg);
-		}
+		s_vbk$zdrop(&a_zp->slot [(a_zp->head + i) % a_zp->nslot]);
 
 	for ( uint32_t i = 0; i < a_zp->nslot; i++ )
 		{

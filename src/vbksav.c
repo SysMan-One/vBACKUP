@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKSAV"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -32,6 +32,19 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		PEND, the catalog entry of a file whose FILE record went to the ring
+**		of the compression, has an owner at every step: the save until
+**		S_VBK$CATENT hands it to the ring by VBK$ZP_CALL, then the ring -
+**		S_VBK$CATCB, or S_VBK$CATDROP when the saveset fails first.  One the
+**		ring never got (the file failed the save after its FILE record) is let
+**		go after VBK$ZP_STOP, when no slot can write its LOC any more; it
+**		leaked before, and so did the buffers of the entries and the groups of
+**		small files the ring dropped (S_VBK$GDROP).  S_VBK$CATENT short of
+**		memory no longer frees PEND while the ring may still write its LOC; a
+**		PEND not to be had is NOMEM, not a LOC copied before it is known
+**		(LeakSanitizer, TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		VBK$SAVE that stops early - no memory, no spool, /PHYSICAL refused,
@@ -271,7 +284,14 @@ size_t		l_len = strlen(a_name);
 
 /*
 **  A catalog entry that waits in the ring of the compression for its FILE
-**  record to be written - the place of it goes into the entry then
+**  record to be written - the place of it goes into the entry then.
+**
+**  Its owner: the save (SAV->PEND) from S_VBK$FILELOC on - the ring holds
+**  &LOC from the FILE record handed over until that slot is written or
+**  VBK$ZP_STOP; then the ring, from the VBK$ZP_CALL of S_VBK$CATENT that
+**  took it: S_VBK$CATCB runs after the FILE record is written (the ring
+**  keeps the order), S_VBK$CATDROP when the saveset fails before.  One
+**  the ring never took is let go by VBK$SAVE after VBK$ZP_STOP.
 */
 typedef struct vbk_pcat_t
 {
@@ -285,8 +305,28 @@ typedef struct vbk_pcat_t
 
 
 /*
+**  The entry let go: by the ring that will not run S_VBK$CATCB, by the
+**  save for one the ring never took
+*/
+static	void	s_vbk$catdrop	(
+		void *		a_arg
+			)
+{
+VBK$PCAT *	l_pc = (VBK$PCAT *) a_arg;
+
+	if ( !l_pc )
+		return;
+
+	free(l_pc->buf);
+	free(l_pc);
+}
+
+
+/*
 **  Where the FILE record about to be written is to say it went: without
-**  the ring at once, with it once the ring writes it
+**  the ring at once, with it once the ring writes it.  NULL - no memory.
+**  PEND is empty here: a file whose FILE record went out either reached
+**  S_VBK$CATENT, or stopped the save (STS$K_FATAL ends the walk).
 */
 static	VBK$LOC *	s_vbk$fileloc	(
 		VBK$SAVE *	a_sav
@@ -295,9 +335,8 @@ static	VBK$LOC *	s_vbk$fileloc	(
 	if ( !a_sav->zp )
 		return	&a_sav->loc;
 
-	/* An entry never made (the file failed after its FILE record) is simply left to its own */
 	if ( !(a_sav->pend = calloc(1, sizeof(VBK$PCAT))) )
-		return	&a_sav->loc;
+		return	NULL;
 
 	return	&a_sav->pend->loc;
 }
@@ -467,18 +506,26 @@ int		l_ok = 1;
 	if ( a_sav->zp )
 		{
 		VBK$PCAT *	l_pc = a_sav->pend;
+		int		l_ispend = l_pc && (a_loc == &l_pc->loc);
 
-		/* The entry of the FILE record just handed over - or one of its own (PRESENT: no record) */
-		if ( l_pc && (a_loc == &l_pc->loc) )
-			a_sav->pend = NULL;
-		else if ( !(l_pc = calloc(1, sizeof(VBK$PCAT))) )
-			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
-		else if ( a_status != VBK$K_FS_PRESENT )
-			l_pc->loc = *a_loc;
+		/*
+		**  The entry of the FILE record just handed over - PEND, the ring
+		**  may still write its LOC: it stays the save's until the ring takes
+		**  it - or one of its own (PRESENT: no record)
+		*/
+		if ( !l_ispend )
+			{
+			if ( !(l_pc = calloc(1, sizeof(VBK$PCAT))) )
+				return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+			if ( a_status != VBK$K_FS_PRESENT )
+				l_pc->loc = *a_loc;
+			}
 
 		if ( !(l_pc->buf = malloc(l_c->len ? l_c->len : 1)) )
 			{
-			free(l_pc);
+			if ( !l_ispend )
+				free(l_pc);
 
 			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
 			}
@@ -489,9 +536,22 @@ int		l_ok = 1;
 		l_pc->len	= l_c->len;
 		memcpy(l_pc->buf, l_c->buf, l_c->len);
 
+		/* Not taken: PEND stays the save's (VBK$SAVE lets it go after VBK$ZP_STOP), one of its own goes now */
+		if ( !(1 & vbk$zp_call(a_sav->zp, s_vbk$catcb, s_vbk$catdrop, l_pc)) )
+			{
+			if ( !l_ispend )
+				s_vbk$catdrop(l_pc);
+
+			return	STS$K_ERROR;
+			}
+
+		/* The ring's now */
+		if ( l_ispend )
+			a_sav->pend = NULL;
+
 		a_sav->nentries++;
 
-		return	(1 & vbk$zp_call(a_sav->zp, s_vbk$catcb, l_pc)) ? STS$K_SUCCESS : STS$K_ERROR;
+		return	STS$K_SUCCESS;
 		}
 
 	vbk$put32(l_len, l_c->len);
@@ -565,6 +625,17 @@ static	void	s_vbk$gfree	(
 	free(a_grp->mem);
 	free(a_grp->buf);
 	free(a_grp);
+}
+
+
+/*
+**  A group the ring will not write (the saveset failed): let go
+*/
+static	void	s_vbk$gdrop	(
+		void *		a_arg
+			)
+{
+	s_vbk$gfree((VBK$GROUP *) a_arg);
 }
 
 
@@ -663,7 +734,7 @@ int		l_rc;
 
 	if ( a_sav->zp )
 		{
-		if ( !(1 & vbk$zp_solid(a_sav->zp, l_g->buf, l_g->len, s_vbk$gwrite, l_g)) )
+		if ( !(1 & vbk$zp_solid(a_sav->zp, l_g->buf, l_g->len, s_vbk$gwrite, s_vbk$gdrop, l_g)) )
 			{
 			s_vbk$gfree(l_g);
 
@@ -1073,7 +1144,8 @@ int		l_fd = l_o->physfd, l_status;
 	if ( !(1 & vbk$atr_tlv(&l_attr, &a_sav->rec)) || !(1 & vbk$tlv_u8(&a_sav->rec, VBK$K_TAG_PHYSICAL, 1)) )
 		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
 
-	l_ploc	= s_vbk$fileloc(a_sav);
+	if ( !(l_ploc = s_vbk$fileloc(a_sav)) )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
 
 	if ( !(1 & s_vbk$rec(a_sav, VBK$K_RT_FILE, a_sav->rec.buf, a_sav->rec.len, l_ploc)) )
 		return	s_vbk$wrterr(a_sav);
@@ -1254,7 +1326,13 @@ int		l_fd = -1, l_status;
 		l_sav->grp->sav	= l_sav;
 		}
 
-	l_ploc	= l_sav->ingrp ? &l_loc : s_vbk$fileloc(l_sav);
+	if ( !(l_ploc = l_sav->ingrp ? &l_loc : s_vbk$fileloc(l_sav)) )
+		{
+		if ( l_fd >= 0 )
+			close(l_fd);
+
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+		}
 
 	if ( !(1 & s_vbk$rec(l_sav, VBK$K_RT_FILE, l_sav->rec.buf, l_sav->rec.len, l_ploc)) )
 		{
@@ -1613,8 +1691,8 @@ int		l_status;
 **  A save that stops before its saveset is complete: what a complete one
 **  lets go at its end is let go here too.  The saveset itself is left as
 **  VBK$WRT_ABORT left it.  Any of the arguments may still be empty.  PEND
-**  is not touched, as at the end of a complete save: the ring may have
-**  been given its LOC (S_VBK$FILELOC).
+**  is empty by now: VBK$SAVE lets it go right after VBK$ZP_STOP, for a
+**  complete save and a failed one alike.
 */
 static	int	s_vbk$savfail	(
 		VBK$SAVE *	a_sav,
@@ -1802,6 +1880,10 @@ int		l_status = STS$K_SUCCESS;
 
 		vbk$zp_stop(l_sav->zp, &l_sav->nzin, &l_sav->nzout);
 		l_sav->zp = NULL;
+
+		/* The ring holds no LOC any more: an entry it never took (its file failed the save) goes now */
+		s_vbk$catdrop(l_sav->pend);
+		l_sav->pend = NULL;
 		}
 
 	/* QUIT to /CONFIRM still closes the saveset properly; a failed one is left as it is */

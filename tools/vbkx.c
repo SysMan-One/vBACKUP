@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -87,6 +87,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		l: the catalog table set to none before the catalog is asked for.  No
+**		run read it unset - with a file the catalog is always asked for, and a
+**		stream does not free it - but GCC could not see that through the two
+**		tests of ISSTREAM, and -Og, -Os or -O1 -fsanitize with -Werror failed
+**		(maybe-uninitialized; TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		The table of the names freed on the way out by the usage, by a saveset
@@ -1863,8 +1870,8 @@ static	int	s_vbkx$list	(
 		VBK$RCTX *	a_rctx
 			)
 {
-VBKX$ENT *	l_ents, l_e;
-size_t		l_n;
+VBKX$ENT *	l_ents = NULL, l_e;
+size_t		l_n = 0;
 uint64_t	l_npres = 0;
 const uint8_t *	l_body;
 uint32_t	l_len;

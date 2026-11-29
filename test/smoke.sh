@@ -29,6 +29,12 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-26 : The ring of the compression (VBACKUP_ZTHREADS=4) on a saveset
+#						that fails - /dev/full, /SOLID and /NOSOLID, and a pipe closed
+#						in the middle of the save - and on one that completes: under
+#						LeakSanitizer the catalog entries and the groups of small
+#						files it held leaked (status 1, not 2).
+#
 #		29-NOV-2026	RRL	X-25 : The hard link line of /FORMAT=LS wants the mode of the file
 #						(stat -c %A), not a fixed -rw-r--r--: under umask 002 the
 #						check failed with the listing right.
@@ -490,6 +496,22 @@ if [ -w /dev/full ]; then
 	VBACKUP_PIPELINE=0 $VB src/tree /dev/full /SAVE_SET /REPLACE > full0.log 2>&1
 	check '[ $? = 2 ] && grep -q "WRITERR.*errno: 28" full0.log' "a write error without the thread was not reported"
 fi
+
+#	The ring of the compression with a saveset that fails: the catalog entries and the groups of small
+#	files it holds, the entry of the file in hand, all let go (a sanitizer build: LeakSanitizer makes
+#	the status 1, and a use after free stops it); then a pipe closed in the middle, then a save that completes
+mkdir -p zfull && for i in $(seq 1 600); do head -c $((i * 7 % 3000 + 10)) /dev/urandom > zfull/f$i; done
+head -c 700000 /dev/urandom > zfull/big
+if [ -w /dev/full ]; then
+	for l_q in /SOLID /NOSOLID; do
+		VBACKUP_ZTHREADS=4 $VB zfull /dev/full /SAVE_SET /REPLACE /DATA_FORMAT=COMPRESSED $l_q > zfull.log 2>&1
+		l_rc=$?; check '[ $l_rc = 2 ] && grep -q "WRITERR.*errno: 28" zfull.log' "compressed $l_q onto /dev/full: status $l_rc, $(cat zfull.log)"
+	done
+fi
+( trap '' PIPE; VBACKUP_ZTHREADS=4 $VB zfull - /SAVE_SET /DATA_FORMAT=COMPRESSED 2> zpipe.log; echo $? > zpipe.rc ) | head -c 100000 > /dev/null
+check '[ "$(cat zpipe.rc)" = 2 ] && grep -q "WRITERR.*errno: 32" zpipe.log' "compressed into a pipe closed early: status $(cat zpipe.rc), $(cat zpipe.log)"
+VBACKUP_ZTHREADS=4 $VB zfull zfull.bck /DATA_FORMAT=COMPRESSED /VERIFY > zfull.log 2>&1
+l_rc=$?; check '[ $l_rc = 0 ]' "compressed save on 4 threads: status $l_rc, $(cat zfull.log)"
 
 #	Determinism: the same tree saved twice lists the same, attributes and all, but for the date;
 #	the same files recorded in another order make the same journal
