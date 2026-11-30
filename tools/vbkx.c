@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X.01-26ECO04"
-#define	__REV__		"1.26.4"
+#define	__IDENT__	"X.01-26ECO05"
+#define	__REV__		"1.26.5"
 
 /*
 **++
@@ -87,6 +87,18 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		No memory while the saveset is read - VBK$RD_NEXT STS$K_FATAL, or the
+**		table of the catalog, the FILE record kept, the FILENOs met, a
+**		directory whose times wait - is said once ("cannot be read on for
+**		want of memory"), l, x, p and t stop, status 2.  Before, it was taken
+**		for the end of the catalog or of the stream, or passed over: "the
+**		catalog is damaged" and the saveset read whole, files "not extracted"
+**		or "incomplete", "ends before its catalog", a listing short with
+**		status 0.  A file being written when it comes is closed as it is
+**		(TheWorks todo of 29-NOV-2026).  No memory for the table of the names
+**		given is said too (was status 2 without a word).
 **
 **	X.01-26ECO04	29-NOV-2026	RRL
 **		A saveset that does not open for want of memory - VBK$RD_OPEN, or
@@ -232,6 +244,7 @@ static	size_t		s_ndirs, s_szdirs;
 static	uint8_t *	s_seen;			/* FILENOs met in the stream, a bit each	*/
 static	int		s_gap;			/* Records were lost on the way: blocks, a SOLID */
 static	uint32_t	s_seensz;
+static	int		s_nomem;		/* No memory to read on: said, everything stops	*/
 
 
 static	void	s_vbkx$msg	(
@@ -246,6 +259,19 @@ va_list	l_ap;
 	vfprintf(stderr, a_fmt, l_ap);
 	va_end(l_ap);
 	fputc('\n', stderr);
+}
+
+
+/*
+**  No memory to read the saveset on: said once, and the reading stops -
+**  what was not reached is neither lost nor damaged, and is not named so
+*/
+static	void	s_vbkx$nomem	(void)
+{
+	if ( !s_nomem )
+		s_vbkx$msg("Saveset: %s, errno: %d - cannot be read on for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+
+	s_nomem	= 1;
 }
 
 
@@ -1155,8 +1181,13 @@ static	void	s_vbkx$defer	(
 		size_t		l_new = s_szdirs ? (s_szdirs * 2) : 256;
 		VBKX$DIR *	l_p = realloc(s_dirs, l_new * sizeof(VBKX$DIR));
 
+		/* Its mode and times would be left as they are, unsaid */
 		if ( !l_p )
+			{
+			s_vbkx$nomem();
+
 			return;
+			}
 
 		s_dirs		= l_p;
 		s_szdirs	= l_new;
@@ -1169,6 +1200,7 @@ static	void	s_vbkx$defer	(
 		s_dirs [s_ndirs].atime	= a_ent->atime;
 		s_ndirs++;
 		}
+	else	s_vbkx$nomem();
 }
 
 
@@ -1201,8 +1233,13 @@ uint32_t	l_byte = a_fileno / 8;
 		uint32_t	l_new = (l_byte + 1) * 2;
 		uint8_t *	l_p = realloc(s_seen, l_new);
 
+		/* Not marked, it would be named "not extracted" at the end */
 		if ( !l_p )
+			{
+			s_vbkx$nomem();
+
 			return;
+			}
 
 		memset(l_p + s_seensz, 0, l_new - s_seensz);
 		s_seen	 = l_p;
@@ -1270,7 +1307,11 @@ int		l_rc = 0;
 		uint8_t *	l_p = realloc(a_out->body, a_len);
 
 		if ( !l_p )
+			{
+			s_vbkx$nomem();
+
 			return;
+			}
 
 		a_out->body	= l_p;
 		a_out->bodysz	= a_len;
@@ -1527,6 +1568,20 @@ int		l_hascrc = 0;
 
 	a_out->active	= 0;
 
+	/* No memory to read on: closed as it is - not damaged, and not said so (NOMEM was) */
+	if ( s_nomem )
+		{
+		if ( !a_out->tostd && (a_out->fd >= 0) )
+#ifdef	_WIN32
+			_close(a_out->fd);
+#else
+			close(a_out->fd);
+#endif
+		a_out->fd	= -1;
+
+		return;
+		}
+
 	if ( a_body )
 		while ( 1 & vbk$tlv_next(a_body, a_len, &l_pos, &l_tag, &l_vlen, &l_val) )
 			switch ( l_tag )
@@ -1656,9 +1711,9 @@ const uint8_t *	l_body;
 uint64_t	l_ncat = 0, l_nent;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
+int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0, l_status = STS$K_SUCCESS;
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( !s_nomem && (1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL))) )
 		{
 		s_gap	|= a_rctx->resync;
 
@@ -1715,8 +1770,15 @@ int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
 			}
 		}
 
+	/* No memory to read on: not the end of the stream - said, and nothing more */
+	if ( l_status == STS$K_FATAL )
+		s_vbkx$nomem();
+
 	if ( a_out->active )
 		s_vbkx$end(a_out, NULL, 0);
+
+	if ( s_nomem )
+		return;
 
 	/* The whole stream read, and no CATALOG or END at its end: what follows is not there - never "all done" */
 	if ( !a_one && !l_ended )
@@ -1729,10 +1791,13 @@ int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
 	/* A pipe knows its TRAILER - NENTRIES too - only at its end: read on past END to it, its catalog set against it */
 	if ( !a_one && l_scat && !s_gap )
 		{
-		while ( !a_rctx->trailer && (1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
+		while ( !a_rctx->trailer && (1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL))) )
 			;
 
-		if ( !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
+		/* No memory for the TRAILER: not a stream cut short */
+		if ( l_status == STS$K_FATAL )
+			s_vbkx$nomem();
+		else if ( !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
 			{
 			s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
 				s_name, (unsigned long long) l_ncat, (unsigned long long) l_nent);
@@ -1744,8 +1809,11 @@ int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
 
 /*
 **  The catalog, every entry with a copy of its own; NULL - none, or
-**  damaged (<*a_hole>: it has a hole, what is there is returned)
+**  damaged (<*a_hole>: it has a hole, what is there is returned), or no
+**  memory to read it (S_NOMEM, said)
 */
+static	void	s_vbkx$freecat	(VBKX$ENT *a_ents, size_t a_n);
+
 static	VBKX$ENT *	s_vbkx$catalog	(
 		VBK$RCTX *	a_rctx,
 		size_t *	a_n,
@@ -1801,7 +1869,7 @@ int		l_status;
 			if ( (l_off + 4 + l_elen) > l_len )
 				break;
 
-			/* No room for an entry: what is returned is not the whole catalog */
+			/* No room for an entry: not a catalog with a hole - no memory, and the reading stops */
 			if ( l_n == l_sz )
 				{
 				size_t		l_new = l_sz ? (l_sz * 2) : 1024;
@@ -1809,7 +1877,7 @@ int		l_status;
 
 				if ( !l_p )
 					{
-					*a_hole	= 1;
+					l_status = STS$K_FATAL;
 					break;
 					}
 
@@ -1817,18 +1885,32 @@ int		l_status;
 				l_sz	= l_new;
 				}
 
-			if ( (l_copy = malloc(l_elen ? l_elen : 1)) )
+			if ( !(l_copy = malloc(l_elen ? l_elen : 1)) )
 				{
-				memcpy(l_copy, l_body + l_off + 4, l_elen);
-
-				if ( 1 & s_vbkx$parse(l_copy, l_elen, &l_ents [l_n]) )
-					l_ents [l_n++].body = l_copy;
-				else	free(l_copy);
+				l_status = STS$K_FATAL;
+				break;
 				}
-			else	*a_hole	= 1;
+
+			memcpy(l_copy, l_body + l_off + 4, l_elen);
+
+			if ( 1 & s_vbkx$parse(l_copy, l_elen, &l_ents [l_n]) )
+				l_ents [l_n++].body = l_copy;
+			else	free(l_copy);
 
 			l_off	+= 4 + l_elen;
 			}
+
+		if ( l_status == STS$K_FATAL )
+			break;
+		}
+
+	/* No memory to read it on: what is there of it is not the catalog */
+	if ( l_status == STS$K_FATAL )
+		{
+		s_vbkx$nomem();
+		s_vbkx$freecat(l_ents, l_n);
+
+		return	NULL;
 		}
 
 	*a_hole	|= a_rctx->resync || !(1 & l_status);
@@ -1931,7 +2013,7 @@ uint64_t	l_npres = 0;
 const uint8_t *	l_body;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_hole;
+int		l_hole, l_status;
 
 	/* A pipe ("-"): its catalog is at its end - it is listed as it is read, and that is no fault */
 	if ( !a_rctx->isstream && (l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) && !l_hole )
@@ -1949,6 +2031,10 @@ int		l_hole;
 		return	s_bad ? 1 : 0;
 		}
 
+	/* No memory to read the catalog: said, not "damaged" - and not read whole instead */
+	if ( s_nomem )
+		return	2;
+
 	if ( !a_rctx->isstream )
 		{
 		s_vbkx$freecat(l_ents, l_n);
@@ -1956,13 +2042,21 @@ int		l_hole;
 		vbk$rd_rewind(a_rctx);
 		}
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			break;
 
 		if ( (l_type == VBK$K_RT_FILE) && (1 & s_vbkx$parse(l_body, l_len, &l_e)) )
 			s_vbkx$line(&l_e);
+		}
+
+	/* No memory to read on: the listing is short, and that is said - not the end of the saveset (a pipe's TRAILER among it) */
+	if ( l_status == STS$K_FATAL )
+		{
+		s_vbkx$nomem();
+
+		return	2;
 		}
 
 	/* A pipe read through to its TRAILER is whole; one that stopped short, or a saveset without its catalog, is not */
@@ -1989,8 +2083,8 @@ VBKX$ENT *	l_ents;
 size_t		l_n;
 int		l_hole, l_lossy = s_gap || (a_rctx->nlost != 0);
 
-	/* Nothing lost and no catalog: nothing to set the stream against, and nothing to say */
-	if ( !(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) && !l_lossy )
+	/* Nothing lost and no catalog: nothing to set the stream against, and nothing to say; no memory for it: NOMEM said */
+	if ( (!(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) && !l_lossy) || s_nomem )
 		return;
 
 	for ( size_t i = 0; i < l_n; i++ )
@@ -2030,7 +2124,7 @@ int		l_hole, l_found = 0;
 		s_vbkx$stream(a_rctx, &l_out, a_make, 0, NULL);
 
 		/* Always, not only after a loss: a file of the catalog the stream did not give is never left out silently */
-		if ( !a_rctx->isstream )
+		if ( !a_rctx->isstream && !s_nomem )
 			s_vbkx$lost(a_rctx, NULL, 0);
 		}
 	else	{
@@ -2044,6 +2138,10 @@ int		l_hole, l_found = 0;
 
 		if ( !(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) )
 			{
+			/* No memory for it: NOMEM said */
+			if ( s_nomem )
+				return	2;
+
 			s_vbkx$msg("Saveset: %s - %s: names cannot be looked up; give no names to extract it all", s_name,
 				a_rctx->trailer ? "the catalog cannot be read" : "there is no catalog");
 
@@ -2094,6 +2192,10 @@ int		l_hole, l_found = 0;
 
 			s_vbkx$stream(a_rctx, &l_out, a_make, l_e->fileno ? l_e->fileno : UINT32_MAX, l_asp);
 
+			/* No memory to read on: NOMEM said, the names not reached are not named */
+			if ( s_nomem )
+				break;
+
 			if ( !s_vbkx$isseen(l_e->fileno) )
 				{
 				s_vbkx$msg("File: %.*s - not extracted: its records were lost in bad blocks", (int) l_e->pathlen, l_e->path);
@@ -2107,7 +2209,7 @@ int		l_hole, l_found = 0;
 		s_vbkx$freecat(l_ents, l_n);
 
 		/* Not in a catalog with a hole: not "no such file" - the saveset may still hold it */
-		if ( !l_found )
+		if ( !l_found && !s_nomem )
 			{
 			if ( l_hole )
 				s_vbkx$msg("Saveset: %s - not in its catalog, which is damaged or incomplete: give no names to extract it all", s_name);
@@ -2122,7 +2224,7 @@ int		l_hole, l_found = 0;
 	if ( a_make )
 		s_vbkx$dirs();
 
-	return	s_bad ? 1 : 0;
+	return	s_nomem ? 2 : s_bad ? 1 : 0;
 }
 
 
@@ -2707,7 +2809,11 @@ const char *	l_keyfile = NULL;
 #endif
 
 	if ( !(l_names = calloc((size_t) argc, sizeof(char *))) )
+		{
+		s_vbkx$msg("Saveset: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+
 		return	2;
+		}
 
 	for ( int i = 3; i < argc; i++ )
 		{

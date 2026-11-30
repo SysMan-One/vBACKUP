@@ -4047,13 +4047,22 @@ Short while a saveset is opened - by `/LIST`, a restore, `/EXTRACT`,
 SUMMARY, its TRAILER or what the passphrase opens: NOMEM says it, not
 OPENIN, NOTSAVESET or NOTRAILER (before X.01-26 those, and the rebuild
 recorded 0 files). The operation stops there, and so do `/LIST`, a restore,
-`/COMPARE`, `/VERIFY` and the rebuild short of memory later, while they
-read the saveset (a pipe gives its TRAILER at its end): a restore restores
-no further saveset of the command and does not name the files it did not
-reach lost (FILLOST, NOTINSTREAM, UNNAMED), `/COMPARE` does not name them
-missing, the journal rebuild ends with JNLERR and writes no journal. Of a
-saveset that does not open for want of memory vbkx says "cannot be read for
-want of memory", the WCX plugin returns E_NO_MEMORY.
+`/COMPARE`, `/VERIFY`, the rebuild, `/EXTRACT` and the `/PHYSICAL`
+restore short of memory later, while they read the saveset (a pipe gives
+its TRAILER at its end): a restore restores no further saveset of the
+command and does not name the files it did not reach lost (FILLOST,
+NOTINSTREAM, UNNAMED), `/COMPARE` does not name them missing, the journal
+rebuild ends with JNLERR and writes no journal, `/EXTRACT` does not say
+NOTFOUND, FILLOST, NOTINSTREAM or FILDAMAGED, the `/PHYSICAL` restore not
+FILDAMAGED (before X.01-26 those were said instead) - what they wrote up
+to there stays, incomplete. Of a saveset that
+does not open for want of memory vbkx says "cannot be read for want of
+memory", and "cannot be read on for want of memory" when it runs short
+while it lists, extracts or tests it - status 2, never "not extracted",
+"incomplete", "the catalog is damaged" or a listing cut short with status
+0. The WCX plugin returns E_NO_MEMORY in both cases: for the open (its
+catalog read there), for the header or the file in hand, and for every
+call after it.
 
 **User Action:** Free memory, or raise the limits of the process, and repeat
 the operation.

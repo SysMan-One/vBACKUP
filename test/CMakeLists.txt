@@ -8,6 +8,11 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-26 : NOMEM sweeps /EXTRACT, the restore /PHYSICAL, vbkx -
+#					VBKXDYN, vbkx linked dynamically, for the shim - and the
+#					WCX plugin through test/wcx_harness (TheWorks todo of
+#					29-NOV-2026).
+#
 #		29-NOV-2026	RRL	X-25 : FAULT, the catalog spool failing, a catalog short of an
 #					entry before the readers, /CONFIRM without a terminal, a base
 #					not resolved, names past 4 KB (TheWorks todos of 29-NOV-2026).
@@ -211,12 +216,19 @@ add_test(NAME prestress COMMAND prestress ${VBACKUP_TESTDIR}/prestress.d)
 #	NOMEM: the N-th allocation of a save made to fail (test/nomem.c, by LD_PRELOAD), for every N - the
 #	save must fail and leave no saveset that passes for complete (TheWorks todo of 29-NOV-2026).
 #	Under AddressSanitizer the shim stands in front of its allocator: the paths of failure checked by it too.
+#	vbkx is linked statically, out of the reach of LD_PRELOAD: VBKXDYN is the same source linked
+#	dynamically, for the test only (not installed); the WCX plugin is swept through wcx_harness.
 add_library(nomem MODULE nomem.c)
 target_link_libraries(nomem PRIVATE vbackup_options)
+add_executable(vbkxdyn ${CMAKE_SOURCE_DIR}/tools/vbkx.c)
+target_link_libraries(vbkxdyn PRIVATE vbkcore StarLet::starlet vbackup_options)
 add_test(NAME nomem
 	COMMAND ${CMAKE_COMMAND} -E env
 		VBACKUP=$<TARGET_FILE:vbackup>
 		NOMEM=$<TARGET_FILE:nomem>
+		VBKX=$<TARGET_FILE:vbkxdyn>
+		WCXH=$<TARGET_FILE:wcx_harness>
+		WCX=$<TARGET_FILE:vbkwcx>
 		SCRATCH=${VBACKUP_TESTDIR}/nomem.d
 		sh ${CMAKE_CURRENT_SOURCE_DIR}/nomem.sh)
 

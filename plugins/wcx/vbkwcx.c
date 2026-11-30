@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWCX"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -107,6 +107,16 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		No memory while the archive is read - VBK$RD_NEXT STS$K_FATAL, an entry
+**		of the catalog or a FILE record that cannot be copied, the table of
+**		the catalog or of the files gone by - is E_NO_MEMORY: the archive does
+**		not open (its catalog), or the header or the file in hand fails with
+**		it, and so does every call after.  Before, the catalog was taken for
+**		a damaged one and the stream listed instead, an entry or a FILE
+**		record was left out (the listing one file short, with E_END_ARCHIVE),
+**		the end of the stream was E_BAD_DATA (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		No memory while an archive is opened - to read the key file, for the
@@ -334,6 +344,7 @@ typedef struct vbkw_arc_t
 	VBK$LOC		lookloc;
 	VBKW$ENT *	seen;			/* Stream: the files gone by, for a further name */
 	size_t		nseen, szseen;
+	int		nomem;			/* No memory to read on: E_NO_MEMORY from now on */
 
 	struct vbkw_lnk_t			/* Symbolic links, made at the close		*/
 	{
@@ -604,7 +615,8 @@ int		l_status;
 /*
 **  The catalog into the archive: every entry saved here (not PRESENT),
 **  with a safe name; a further name of a file points to the entry that
-**  holds the data.  0 - no catalog, or a damaged one: read the stream.
+**  holds the data.  0 - no catalog, or a damaged one: read the stream;
+**  -1 - no memory to read it, or to keep an entry: the archive is given up.
 */
 static	int	s_vbkw$catalog	(
 		VBKW$ARC *	a_arc
@@ -649,7 +661,11 @@ int		l_status, l_hole;
 			if ( (l_off + 4 + l_elen) > l_len )
 				break;
 
-			if ( (1 & s_vbkw$parse(l_body + l_off + 4, l_elen, &l_e)) )
+			/* No memory for its strings: left out, the listing would be short - the archive is given up */
+			if ( STS$K_FATAL == (l_status = s_vbkw$parse(l_body + l_off + 4, l_elen, &l_e)) )
+				break;
+
+			if ( (1 & l_status) )
 				{
 				if ( (l_e.status == VBK$K_FS_PRESENT) || !s_vbkw$nameok(l_e.path) )
 					s_vbkw$entfree(&l_e);
@@ -662,6 +678,7 @@ int		l_status, l_hole;
 						if ( !l_p )
 							{
 							s_vbkw$entfree(&l_e);
+							l_status = STS$K_FATAL;
 							break;
 							}
 
@@ -675,9 +692,18 @@ int		l_status, l_hole;
 
 			l_off	+= 4 + l_elen;
 			}
+
+		if ( l_status == STS$K_FATAL )
+			break;
+
+		l_status = STS$K_SUCCESS;
 		}
 
-	/* A catalog with a hole lists less than there is: the stream lists all that can be had */
+	/*
+	**  A catalog with a hole lists less than there is: the stream lists all
+	**  that can be had.  No memory to read it on (VBK$RD_NEXT STS$K_FATAL) or
+	**  to keep an entry: not a hole - the archive is given up.
+	*/
 	if ( l_hole || l_r->resync || !(1 & l_status) || !a_arc->nents )
 		{
 		for ( size_t i = 0; i < a_arc->nents; i++ )
@@ -687,7 +713,7 @@ int		l_status, l_hole;
 		a_arc->ents	= NULL;
 		a_arc->nents	= 0;
 
-		return	0;
+		return	(l_status == STS$K_FATAL) ? -1 : 0;
 		}
 
 	/* A further name of a file: the entry of its first name holds the data */
@@ -908,7 +934,15 @@ int		l_status;
 		return	NULL;
 		}
 
-	l_arc->catalog	= s_vbkw$catalog(l_arc);
+	if ( 0 > (l_arc->catalog = s_vbkw$catalog(l_arc)) )
+		{
+		*a_result = WCX$K_E_NO_MEMORY;
+		vbk$rd_close(&l_arc->rctx);
+		free(l_arc->zbuf);
+		free(l_arc);
+
+		return	NULL;
+		}
 
 	vbk$rd_rewind(&l_arc->rctx);
 
@@ -919,7 +953,8 @@ int		l_status;
 
 
 /*
-**  The next file of the stream - no catalog - its FILE record read
+**  The next file of the stream - no catalog - its FILE record read.
+**  E_NO_MEMORY - no memory to read on, or to keep the file: NOMEM set.
 */
 static	int	s_vbkw$streamnext	(
 		VBKW$ARC *	a_arc
@@ -929,6 +964,7 @@ const uint8_t *	l_body;
 uint32_t	l_len;
 uint16_t	l_type;
 VBK$LOC		l_loc = {0};
+int		l_status;
 
 	s_vbkw$entfree(&a_arc->sent);
 	a_arc->shave	= 0;
@@ -943,8 +979,14 @@ VBK$LOC		l_loc = {0};
 			l_type	= VBK$K_RT_FILE;
 			l_loc	= a_arc->lookloc;
 			}
-		else if ( !(1 & vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, &l_loc)) )
+		else if ( !(1 & (l_status = vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, &l_loc))) )
+			{
+			/* No memory to read on (a pipe's TRAILER among it): not a stream cut short */
+			if ( l_status == STS$K_FATAL )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
 			return	WCX$K_E_BAD_DATA;		/* Cut short: no END */
+			}
 
 		a_arc->lost	|= a_arc->rctx.resync;
 
@@ -958,8 +1000,14 @@ VBK$LOC		l_loc = {0};
 		if ( l_type != VBK$K_RT_FILE )
 			continue;
 
-		if ( !(1 & s_vbkw$parse(l_body, l_len, &a_arc->sent)) )
+		/* No memory for its strings: not a FILE record that makes no sense - not left out */
+		if ( !(1 & (l_status = s_vbkw$parse(l_body, l_len, &a_arc->sent))) )
+			{
+			if ( l_status == STS$K_FATAL )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
 			continue;
+			}
 
 		if ( !s_vbkw$nameok(a_arc->sent.path) )
 			{
@@ -979,8 +1027,14 @@ VBK$LOC		l_loc = {0};
 				{
 				size_t	l_new = a_arc->szseen ? (a_arc->szseen * 2) : 256;
 
+				/* Not kept, a further name of it would get no data */
 				if ( !(l_s = realloc(a_arc->seen, l_new * sizeof(VBKW$ENT))) )
-					return	0;
+					{
+					s_vbkw$entfree(&a_arc->sent);
+					a_arc->shave	= 0;
+
+					return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+					}
 
 				a_arc->seen	= l_s;
 				a_arc->szseen	= l_new;
@@ -990,8 +1044,15 @@ VBK$LOC		l_loc = {0};
 			*l_s	= a_arc->sent;
 			l_s->link = NULL;
 
-			if ( (l_s->path = strdup(a_arc->sent.path)) )
-				a_arc->nseen++;
+			if ( !(l_s->path = strdup(a_arc->sent.path)) )
+				{
+				s_vbkw$entfree(&a_arc->sent);
+				a_arc->shave	= 0;
+
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+				}
+
+			a_arc->nseen++;
 			}
 
 		return	0;
@@ -1072,6 +1133,10 @@ static	int	s_vbkw$header	(
 {
 VBKW$ENT *	l_e;
 int		l_status;
+
+	/* No memory to read on, met before: the reading is not taken up again */
+	if ( a_arc->nomem )
+		return	WCX$K_E_NO_MEMORY;
 
 	if ( a_arc->catalog )
 		{
@@ -1462,12 +1527,16 @@ VBK$LOC		l_loc = {0};
 uint32_t	l_len, l_crc = 0, l_dfno, l_n, l_fcrc = 0, l_pos;
 uint64_t	l_off, l_fsize = *a_size;
 uint16_t	l_type, l_tag;
-int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
+int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0, l_status;
 
 	for ( ;; )
 		{
-		if ( !(1 & vbk$rd_next(l_r, &l_type, &l_body, &l_len, &l_loc)) )
+		if ( !(1 & (l_status = vbk$rd_next(l_r, &l_type, &l_body, &l_len, &l_loc))) )
 			{
+			/* No memory to read on: the file is not damaged - and nothing after it can be read */
+			if ( l_status == STS$K_FATAL )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
 			l_damaged = 1;
 			break;
 			}
@@ -1484,7 +1553,11 @@ int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
 				{
 				a_wantfile = 0;
 
-				if ( !(1 & s_vbkw$parse(l_body, l_len, &l_e)) || (l_e.fileno != a_fileno) )
+				/* No memory for its strings: not another file's record */
+				if ( STS$K_FATAL == (l_status = s_vbkw$parse(l_body, l_len, &l_e)) )
+					return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
+				if ( !(1 & l_status) || (l_e.fileno != a_fileno) )
 					{
 					s_vbkw$entfree(&l_e);
 
@@ -1509,8 +1582,9 @@ int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
 					{
 					uint8_t *	l_p = realloc(a_arc->look, l_len);
 
+					/* The FILE record of the next file not kept: the next header would pass it by */
 					if ( !l_p )
-						return	WCX$K_E_NO_MEMORY;
+						return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
 
 					a_arc->look	= l_p;
 					a_arc->looksz	= l_len;
@@ -1611,6 +1685,9 @@ VBKW$ENT *	l_e = s_vbkw$current(a_arc), *l_d;
 VBKW$OUT	l_out;
 uint64_t	l_size;
 int		l_status, l_seek = a_arc->catalog;
+
+	if ( a_arc->nomem )
+		return	WCX$K_E_NO_MEMORY;
 
 	if ( !l_e )
 		return	WCX$K_E_NOT_SUPPORTED;
@@ -1737,12 +1814,17 @@ int		l_status, l_seek = a_arc->catalog;
 		const uint8_t *	l_body;
 		uint32_t	l_len;
 		uint16_t	l_type;
+		int		l_rdst = STS$K_SUCCESS;
 
 		/* In a SOLID: past the files before it in there */
 		if ( STS$K_SUCCESS == vbk$rd_seek(&a_arc->rctx, &l_e->loc) )
-			while ( (1 & vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, NULL)) && a_arc->rctx.insolid && !a_arc->rctx.resync
+			while ( (1 & (l_rdst = vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, NULL))) && a_arc->rctx.insolid && !a_arc->rctx.resync
 				&& ((l_type != VBK$K_RT_FILE) || (s_vbkw$fileno(l_body, l_len) != l_e->fileno)) )
 				;
+
+		/* No memory to read on: the stream does not stand where it should - the next header says it */
+		if ( l_rdst == STS$K_FATAL )
+			a_arc->nomem = 1;
 		}
 
 	return	l_status;

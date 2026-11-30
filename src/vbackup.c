@@ -77,6 +77,13 @@
 **		OPENIN, NOTSAVESET or NOTRAILER, and the rebuild recorded 0 files
 **		(TheWorks todo of 29-NOV-2026).
 **
+**		In the modules (this one unchanged, X.01-26 not yet released): no
+**		memory while /EXTRACT or the restore /PHYSICAL reads a saveset already
+**		open is NOMEM, and it stops (VBKRST, VBKPHY); vbkx says "cannot be read
+**		on for want of memory" and stops with status 2 (VBKX), the WCX plugin
+**		E_NO_MEMORY (VBKWCX); before, it was taken for the end of the catalog
+**		or of the stream (TheWorks todo of 29-NOV-2026).
+**
 **		In the modules (this one unchanged, X.01-26 not yet released):
 **		/EXTRACT of a name whose catalog place cannot be reached searches the
 **		record stream (CATPLACE when found there, nothing lost), and one the

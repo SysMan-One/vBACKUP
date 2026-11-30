@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRST"
-#define	__IDENT__	"X.01-26ECO03"
-#define	__REV__		"1.26.3"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -32,6 +32,16 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		/EXTRACT: no memory to read the records on (VBK$RD_NEXT STS$K_FATAL),
+**		in its catalog (S_VBK$LOOKUP) or in the stream, is NOMEM and the
+**		extraction stops; before, it was taken for the end of the catalog or
+**		of the stream - NOTFOUND, FILLOST, NOTINSTREAM or FILDAMAGED, and a
+**		pipe NOTRAILER.  S_VBK$LOOKUP says CATCOUNT and
+**		returns STS$K_ERROR for a catalog short of NENTRIES (the stream is
+**		searched, as before); STS$K_FATAL is now no memory (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26ECO03	29-NOV-2026	RRL
 **		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
@@ -1719,9 +1729,10 @@ ssize_t			l_rc;
 
 /*
 **  Look a stored name up in the catalog; STS$K_SUCCESS - <a_loc> is where
-**  its FILE record begins; STS$K_WARN - not in it; STS$K_FATAL - not in
-**  it, and it is short of NENTRIES (CATCOUNT said): the stream is to be
-**  searched; STS$K_ERROR - the catalog cannot be had
+**  its FILE record begins; STS$K_WARN - not in it; STS$K_ERROR - the
+**  catalog cannot be had, or it is not in it and the catalog is short of
+**  NENTRIES (CATCOUNT said): the stream is to be searched; STS$K_FATAL -
+**  no memory to read the catalog on (NOMEM said): the extraction stops
 */
 static	int	s_vbk$lookup	(
 		VBK$RCTX *	a_rctx,
@@ -1737,6 +1748,7 @@ uint32_t	l_pos = 0, l_vlen, l_len;
 size_t		l_nlen = strlen(a_name);
 uint16_t	l_tag, l_type;
 const uint8_t *	l_val, *l_body;
+int		l_status;
 
 	while ( 1 & vbk$tlv_next(a_rctx->trailer, a_rctx->trllen, &l_pos, &l_tag, &l_vlen, &l_val) )
 		{
@@ -1751,7 +1763,7 @@ const uint8_t *	l_val, *l_body;
 	if ( !(1 & vbk$rd_seek(a_rctx, &l_loc)) )
 		return	STS$K_ERROR;
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( l_type == VBK$K_RT_END )
 			break;
@@ -1781,9 +1793,13 @@ const uint8_t *	l_val, *l_body;
 			}
 		}
 
+	/* No memory to read it on: not the end of the catalog */
+	if ( l_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+
 	/* Not found in a catalog short of entries: that says nothing of the saveset */
 	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
-		return	$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_spec), l_count, l_nent), STS$K_FATAL;
+		return	$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_spec), l_count, l_nent), STS$K_ERROR;
 
 	return	STS$K_WARN;
 }
@@ -1840,7 +1856,8 @@ char		l_key [64];
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- extracted;
-**	STS$K_ERROR	- not, and reported.
+**	STS$K_ERROR	- not, and reported - no memory to read on among it
+**			  (NOMEM: nothing more is said of the file).
 **--
 */
 int	vbk$extract	(
@@ -1857,7 +1874,7 @@ uint32_t	l_len, l_crc = 0, l_fileno = 0;
 uint64_t	l_pos = 0;
 uint16_t	l_type;
 int		l_fd = -1, l_tostd = !a_opts->output [0] || !strcmp(a_opts->output, "-"), l_status = STS$K_ERROR, l_found, l_scan = 0,
-		l_refused = 0, l_rescan = 0, l_lossy = 0, l_fend = 0, l_said = 0;
+		l_refused = 0, l_rescan = 0, l_lossy = 0, l_fend = 0, l_said = 0, l_rdst, l_nomem = 0;
 VBK$XEV		l_xev = {.spec = l_spec};
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, s_vbk$xevent, &l_xev))) )
@@ -1880,7 +1897,16 @@ VBK$XEV		l_xev = {.spec = l_spec};
 	l_status = STS$K_ERROR;
 	l_found	 = l_rctx.trailer ? s_vbk$lookup(&l_rctx, l_spec, a_opts->extract, &l_loc) : STS$K_ERROR;
 
-	if ( !l_rctx.trailer || (l_found == STS$K_FATAL) || (l_found == STS$K_ERROR) )
+	/* No memory to read the catalog on: said (NOMEM), nothing more - the saveset is not at fault */
+	if ( l_found == STS$K_FATAL )
+		{
+		vbk$rd_close(&l_rctx);
+		vbk$hash_free(&l_xev.seen, 0);
+
+		return	STS$K_ERROR;
+		}
+
+	if ( !l_rctx.trailer || (l_found == STS$K_ERROR) )
 		{
 		/* No catalog, one that cannot be reached, or one short of entries: the stream is searched for the FILE record (a pipe has its catalog at its end) */
 		if ( !l_rctx.trailer && !l_rctx.isstream )
@@ -1912,7 +1938,16 @@ VBK$XEV		l_xev = {.spec = l_spec};
 
 	for ( ;; )
 		{
-		if ( !(1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, &l_here)) || (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
+		/* No memory to read on: not the end of the stream - said, and the extraction stops */
+		if ( STS$K_FATAL == (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, &l_here)) )
+			{
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+			l_nomem	= 1;
+			l_status = STS$K_ERROR;
+			break;
+			}
+
+		if ( !(1 & l_rdst) || (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			{
 			if ( l_fileno || l_scan || !(1 & vbk$rd_rewind(&l_rctx)) )
 				break;
@@ -2015,7 +2050,7 @@ VBK$XEV		l_xev = {.spec = l_spec};
 			if ( (l_type == VBK$K_RT_DATAZ) && !l_zbuf && !(l_zbuf = malloc(VBK$K_MAXDATA)) )
 				{
 				$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
-				l_said	= 1;
+				l_said	= l_nomem = 1;
 				break;
 				}
 
@@ -2078,7 +2113,9 @@ VBK$XEV		l_xev = {.spec = l_spec};
 	**  the way: the catalog is wrong.  Had, and the stream ended (or failed)
 	**  before its FEND: what was written is incomplete, and that is said.
 	*/
-	if ( !l_fileno && !l_refused )
+	if ( l_nomem )
+		;
+	else if ( !l_fileno && !l_refused )
 		{
 		if ( l_found != STS$K_SUCCESS )
 			$VBKMSG(VBACKUP$_NOTFOUND, a_opts->extract);
@@ -2098,7 +2135,7 @@ VBK$XEV		l_xev = {.spec = l_spec};
 		l_status = $VBKMSG(VBACKUP$_WRITERR, a_opts->output, errno, strerror(errno));
 
 	/* A stream: its TRAILER is known only at its end - a stream that ended without one was cut */
-	if ( l_rctx.isstream && l_rctx.eof && !l_rctx.trailer && !l_rctx.trlraw )
+	if ( !l_nomem && l_rctx.isstream && l_rctx.eof && !l_rctx.trailer && !l_rctx.trlraw )
 		$VBKMSG(VBACKUP$_NOTRAILER, VBK$SPECNAME(l_spec));
 
 	vbk$rd_close(&l_rctx);

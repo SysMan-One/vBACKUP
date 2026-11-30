@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPHY"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -41,6 +41,12 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		The restore /PHYSICAL: no memory to read the records on (VBK$RD_NEXT
+**		STS$K_FATAL) is NOMEM and the restore stops, status 2; before, it was
+**		taken for the end of the saveset - FILDAMAGED and PHYSSUMM (TheWorks
+**		todo of 29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
@@ -528,7 +534,7 @@ uint8_t *	l_zbuf = NULL;
 uint64_t	l_devsize = 0, l_outsize = 0, l_pos = 0, l_off, l_nbytes = 0, l_fsize = 0;
 uint32_t	l_len, l_pos2 = 0, l_vlen, l_sector, l_fileno = 0, l_dfno, l_n, l_crc = 0, l_fcrc = 0;
 uint16_t	l_type, l_tag;
-int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_hascrc = 0;
+int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_hascrc = 0, l_rdst;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
 		return	vbk$openmsg(l_status, l_spec, l_rctx.err);
@@ -609,7 +615,7 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 		}
 
 	/* The one file of the saveset: its data where it was, zeros between */
-	while ( 1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( l_rctx.resync && l_fileno )
 			l_damaged = 1;
@@ -662,6 +668,10 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			break;
 		}
+
+	/* No memory to read on: not the end of the saveset - what is written is incomplete, and NOMEM says why */
+	if ( (1 & l_status) && (l_rdst == STS$K_FATAL) )
+		l_status = $VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
 
 	/* The zeros after the last data, up to the size of the device saved - not beyond: the rest is not ours */
 	if ( (1 & l_status) && !(1 & s_vbk$zero(l_fd, l_isdev, l_pos, l_devsize)) )
