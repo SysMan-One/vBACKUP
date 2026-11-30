@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKCMP"
-#define	__IDENT__	"X01-23"
-#define	__REV__		"1.23.0"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -27,6 +27,41 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL),
+**		or with no memory for the buffer of the decompression, ends the
+**		comparison with NOMEM, as for VBK$RD_NEXT; before, the file was
+**		FILDAMAGED and counted a difference, or NOMEM was said and the
+**		comparison went on.  /LOG: a file cut short for want of memory is not
+**		said COMPARED (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
+**		VBK$KEY_UNLOCK), not OPENIN or NOTSAVESET.  No memory to read its records
+**		on (VBK$RD_NEXT STS$K_FATAL, a pipe's TRAILER among them) is NOMEM and
+**		ends the comparison there, as no memory for the table of the FILE
+**		records read does: the files not reached are not named missing
+**		(COMPARERR, UNNAMED, CATCOUNT).  No memory for the buffer of the
+**		comparison lets its context go (LeakSanitizer) (TheWorks todo of
+**		29-NOV-2026).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		OPENIN and NOTSAVESET name a pipe as the other messages do:
+**		"(standard input)", or node::file when a saveset of another node comes
+**		through it (VBK$SPECNAME); CATCOUNT and UNNAMED too, through it
+**		(TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The standard input is named "(standard input)" in CATCOUNT and
+**		UNNAMED, not "-"
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The entries of the catalog - at its place, or of a stream as they
+**		come - are set against NENTRIES of the TRAILER: a catalog short of
+**		them is a difference (CATCOUNT), not a saveset that agreed with the
+**		disk (TheWorks todo of 29-NOV-2026).
 **
 **	X01-23		 7-OCT-2026	RRL
 **		Compare in batch mode (VBK$RD_BATCH).
@@ -86,6 +121,8 @@ typedef struct vbk_cmp_t
 	uint8_t *	seen;			/* FILENOs of the FILE records read, a bit each	*/
 	uint32_t	seensz;
 	int		lossy;			/* Records were lost on the way			*/
+	uint64_t	ncat;			/* The entries of the catalog met		*/
+	int		nomem;			/* No memory to go on: the comparison stops	*/
 } VBK$CMP;
 
 
@@ -104,8 +141,13 @@ uint32_t	l_byte = a_fileno / 8;
 		uint32_t	l_new = (l_byte + 1) * 2;
 		uint8_t *	l_p;
 
+		/* Not marked, it would be named missing: the comparison stops instead */
 		if ( !(l_p = realloc(a_cmp->seen, l_new)) )
+			{
+			a_cmp->nomem	= 1;
+
 			return;
+			}
 
 		memset(l_p + a_cmp->seensz, 0, l_new - a_cmp->seensz);
 		a_cmp->seen	= l_p;
@@ -145,7 +187,8 @@ static	void	s_vbk$done	(
 	a_cmp->fileno	= 0;
 	a_cmp->nfiles++;
 
-	if ( a_cmp->opts->log && !a_cmp->differs )
+	/* Cut short for want of memory: not compared */
+	if ( a_cmp->opts->log && !a_cmp->differs && !a_cmp->nomem )
 		$VBKMSG(VBACKUP$_COMPARED, a_cmp->path);
 }
 
@@ -254,7 +297,8 @@ ssize_t		l_n;
 
 
 /*
-**  A DATA or DATAZ record: the same octets are read from the disk
+**  A DATA or DATAZ record: the same octets are read from the disk.  No
+**  memory to decompress it: NOMEM set, the comparison stops
 */
 static	void	s_vbk$data	(
 		VBK$CMP *	a_cmp,
@@ -268,18 +312,26 @@ uint32_t	l_n, l_fileno;
 uint64_t	l_off;
 ssize_t		l_rc;
 char		l_what [96];
+int		l_status;
 
 	if ( !a_cmp->fileno || (a_cmp->fd < 0) || a_cmp->differs )
 		return;
 
+	/* No memory for the buffer: NOMEM is said at the end, by the caller */
 	if ( (a_type == VBK$K_RT_DATAZ) && !a_cmp->zbuf && !(a_cmp->zbuf = malloc(VBK$K_MAXDATA)) )
 		{
-		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		a_cmp->nomem	= 1;
 		return;
 		}
 
-	/* A record that does not decompress: the saveset is damaged there, the file cannot be told the same */
-	if ( STS$K_SUCCESS != vbk$data_get(a_type, a_body, a_len, a_cmp->zbuf, &l_fileno, &l_off, &l_data, &l_n) )
+	/* A record that does not decompress: the saveset is damaged there, the file cannot be told the same; no memory to decompress it - it says nothing of either */
+	if ( STS$K_FATAL == (l_status = vbk$data_get(a_type, a_body, a_len, a_cmp->zbuf, &l_fileno, &l_off, &l_data, &l_n)) )
+		{
+		a_cmp->nomem	= 1;
+		return;
+		}
+
+	if ( l_status != STS$K_SUCCESS )
 		{
 		$VBKMSG(VBACKUP$_FILDAMAGED, a_cmp->path);
 		a_cmp->differs	= 1;
@@ -381,6 +433,8 @@ VBK$OPTS *	l_o = a_cmp->opts;
 VBK$ATTR	l_attr;
 const char *	l_dir;
 
+	a_cmp->ncat += vbk$cat_count(a_body, a_len);
+
 	for ( uint32_t l_off = 0; (l_off + 4) <= a_len; )
 		{
 		uint32_t	l_elen = vbk$get32(a_body + l_off);
@@ -420,7 +474,8 @@ VBK$LOC		l_loc = {0};
 const uint8_t *	l_val, *l_body;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
-int		l_hole;
+uint64_t	l_nent;
+int		l_hole, l_status;
 
 	if ( !a_cmp->rctx.trailer || a_cmp->rctx.isstream )
 		return;
@@ -436,14 +491,14 @@ int		l_hole;
 	if ( STS$K_ERROR == (l_hole = vbk$rd_seek(&a_cmp->rctx, &l_loc)) )
 		{
 		a_cmp->ndiff++;
-		$VBKMSG(VBACKUP$_UNNAMED, a_spec, "its catalog cannot be read");
+		$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "its catalog cannot be read");
 
 		return;
 		}
 
 	l_hole	= (l_hole == STS$K_WARN);
 
-	while ( (1 & vbk$rd_next(&a_cmp->rctx, &l_type, &l_body, &l_len, NULL)) && (l_type != VBK$K_RT_END) )
+	while ( (1 & (l_status = vbk$rd_next(&a_cmp->rctx, &l_type, &l_body, &l_len, NULL))) && (l_type != VBK$K_RT_END) )
 		{
 		l_hole	|= a_cmp->rctx.resync;
 
@@ -451,10 +506,23 @@ int		l_hole;
 			s_vbk$catcmp(a_cmp, l_body, l_len);
 		}
 
+	/* No memory to read on: not a damaged catalog - NOMEM by the caller */
+	if ( l_status == STS$K_FATAL )
+		{
+		a_cmp->nomem	= 1;
+
+		return;
+		}
+
 	if ( l_hole )
 		{
 		a_cmp->ndiff++;
-		$VBKMSG(VBACKUP$_UNNAMED, a_spec, "its catalog is damaged");
+		$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "its catalog is damaged");
+		}
+	else if ( !(1 & vbk$rd_catcount(&a_cmp->rctx, a_cmp->ncat, &l_nent)) )
+		{
+		a_cmp->ndiff++;
+		$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_spec), a_cmp->ncat, l_nent);
 		}
 }
 
@@ -468,10 +536,16 @@ VBK$CMP *	l_cmp;
 const uint8_t *	l_body, *l_val;
 uint32_t	l_len, l_pos = 0, l_vlen;
 uint16_t	l_type, l_tag;
-int		l_status;
+uint64_t	l_nent;
+int		l_status, l_scat = 0, l_shole = 0, l_rdst = STS$K_SUCCESS;
 
+	/* The context without its buffer goes too (LeakSanitizer) */
 	if ( !(l_cmp = calloc(1, sizeof(*l_cmp))) || !(l_cmp->buf = malloc(VBK$K_MAXDATA)) )
-		return	$VBKMSG(VBACKUP$_NOMEM, errno, strerror(errno));
+		{
+		free(l_cmp);
+
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		}
 
 	l_cmp->opts	= a_opts;
 	l_cmp->fd	= -1;
@@ -479,8 +553,7 @@ int		l_status;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_cmp->rctx, a_saveset, vbk$rdevent, (void *) a_saveset))) )
 		{
-		l_status = (l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, a_saveset)
-						    : $VBKMSG(VBACKUP$_OPENIN, a_saveset, l_cmp->rctx.err, strerror(l_cmp->rctx.err));
+		l_status = vbk$openmsg(l_status, a_saveset, l_cmp->rctx.err);
 		free(l_cmp->buf);
 		free(l_cmp);
 
@@ -506,7 +579,7 @@ int		l_status;
 	/* The records read ahead, decompressed on all the threads (X01-23) */
 	vbk$rd_batch(&l_cmp->rctx);
 
-	while ( 1 & vbk$rd_next(&l_cmp->rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_rdst = vbk$rd_next(&l_cmp->rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		l_cmp->lossy |= l_cmp->rctx.resync;
 
@@ -520,29 +593,60 @@ int		l_status;
 			{
 			s_vbk$done(l_cmp);
 			s_vbk$file(l_cmp, l_body, l_len);
+
+			/* Its FILENO could not be kept: no memory to go on */
+			if ( l_cmp->nomem )
+				break;
 			}
 		else if ( (l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ) )
+			{
 			s_vbk$data(l_cmp, l_type, l_body, l_len);
+
+			/* No memory to decompress it: no memory to go on */
+			if ( l_cmp->nomem )
+				break;
+			}
 		else if ( l_type == VBK$K_RT_FEND )
 			s_vbk$fend(l_cmp, l_body, l_len);
 		else if ( (l_type == VBK$K_RT_CATALOG) && l_cmp->rctx.isstream )
 			{
 			/* A stream: its catalog as it comes, all the FILE records before it */
 			s_vbk$done(l_cmp);
+			l_scat	= 1;
+			l_shole	|= l_cmp->rctx.resync;
 			s_vbk$catcmp(l_cmp, l_body, l_len);
 			}
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			break;
 		}
 
+	/* No memory to read on: the files of the catalog not reached are not missing - not named so; nor the one in hand compared */
+	if ( l_rdst == STS$K_FATAL )
+		l_cmp->nomem	= 1;
+
 	s_vbk$done(l_cmp);
 	l_cmp->lossy |= (l_cmp->rctx.nlost != 0);
-	s_vbk$catpass(l_cmp, a_saveset);
+
+	if ( !l_cmp->nomem )
+		s_vbk$catpass(l_cmp, a_saveset);
+
+	/* A stream knows its TRAILER - NENTRIES too - only at its end: read on past END to it */
+	if ( !l_cmp->nomem && l_cmp->rctx.isstream && l_scat && !l_shole )
+		{
+		while ( !l_cmp->rctx.trailer && (1 & (l_rdst = vbk$rd_next(&l_cmp->rctx, &l_type, &l_body, &l_len, NULL))) )
+			;
+
+		if ( (l_rdst != STS$K_FATAL) && !(1 & vbk$rd_catcount(&l_cmp->rctx, l_cmp->ncat, &l_nent)) )
+			{
+			l_cmp->ndiff++;
+			$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_saveset), l_cmp->ncat, l_nent);
+			}
+		}
+
+	l_status = ((l_rdst == STS$K_FATAL) || l_cmp->nomem) ? $VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)) : l_cmp->ndiff ? STS$K_WARN : STS$K_SUCCESS;
 
 	/* Always: a command says what it did, not only under /LOG */
 	$VBKMSG(VBACKUP$_CMPSUMM, l_cmp->nfiles, l_cmp->ndiff);
-
-	l_status = l_cmp->ndiff ? STS$K_WARN : STS$K_SUCCESS;
 
 	vbk$rd_close(&l_cmp->rctx);
 

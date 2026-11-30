@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWRT"
-#define	__IDENT__	"X01-21"
-#define	__REV__		"1.21.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -47,6 +47,17 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBK$WRT_OPEN of an encrypted saveset whose writer thread cannot be
+**		started (pthread_create short of memory) after its sealers were:
+**		the sealers are stopped and joined and the blocks sealed by the
+**		caller, as without the pipeline.  Before, the mutex and the
+**		conditions the sealers waited on were destroyed under them and the
+**		blocks went out unsealed, without their CRC - a save that ended
+**		with success and a saveset no block of which could be read.  The
+**		conditions of a pipeline that got no sealer are destroyed
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X01-21		 7-OCT-2026	RRL
 **		Version 3 when the caller says SOLID; the layout of the blocks that of
@@ -927,11 +938,33 @@ int	l_status;
 					break;
 
 			if ( !a_ctx->nsthr )
+				{
+				pthread_cond_destroy(&a_ctx->cvseal);
+				pthread_cond_destroy(&a_ctx->cvsealed);
 				a_ctx->spipe = 0;
+				}
 			}
 
+		/* No writer thread: the blocks are written - and sealed - by the caller, the sealers go */
 		if ( !(a_ctx->thron = !pthread_create(&a_ctx->thr, NULL, s_vbk$writer, a_ctx)) )
 			{
+			if ( a_ctx->nsthr )
+				{
+				pthread_mutex_lock(&a_ctx->mtx);
+				a_ctx->stop	= 1;
+				pthread_cond_broadcast(&a_ctx->cvseal);
+				pthread_mutex_unlock(&a_ctx->mtx);
+
+				for ( uint32_t i = 0; i < a_ctx->nsthr; i++ )
+					pthread_join(a_ctx->sthr [i], NULL);
+
+				pthread_cond_destroy(&a_ctx->cvseal);
+				pthread_cond_destroy(&a_ctx->cvsealed);
+				a_ctx->nsthr	= 0;
+				a_ctx->stop	= 0;
+				}
+
+			a_ctx->spipe	= 0;
 			pthread_cond_destroy(&a_ctx->cvfree);
 			pthread_cond_destroy(&a_ctx->cvfull);
 			pthread_mutex_destroy(&a_ctx->mtx);

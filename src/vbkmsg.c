@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKMSG"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -19,6 +19,38 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		VBK$OPENMSG: a saveset that VBK$RD_OPEN did not open said one way for
+**		every reader - NOTSAVESET, NOMEM (no memory: before, OPENIN or
+**		NOTSAVESET) or OPENIN (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		VBK$SPECNAME, VBK$STDIN_NAMED: the name of the standard input in a
+**		message - node::file when a saveset of another node comes through it
+**		(before, "(standard input)").  NAMELOOKUP: what is done instead is a
+**		parameter - a save keeps the numeric id only.  NOTREGULAR: /EXTRACT of
+**		a file that is not a regular one, or of the second name of a hard link
+**		(before, UNSUPP and then NOTFOUND).  VBK$RDEVENT: MISSVOL and WRONGVOL
+**		name a pipe by VBK$SPECNAME (TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		CATPLACE: /EXTRACT found a FILE record by reading the whole record
+**		stream, not at the place its catalog entry gives (nothing lost).
+**		NAMELOOKUP: the user or group database failed a lookup by name on a
+**		restore (an error, not "no such name"): the numeric id saved is used
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		CATCOUNT: the catalog of a saveset holds another number of entries
+**		than its TRAILER counts (NENTRIES).  VBK$TTY_CHECK: /CONFIRM is
+**		refused at the start when there is no terminal to ask at - before,
+**		VBK$CONFIRM took that for QUIT, and a save closed a short saveset as
+**		complete (TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		BADNUM: after IVQUAL, the column of the value where $SCAN_FAO
+**		stopped and what is wrong there.
 **
 **	X01-22		 7-OCT-2026	RRL
 **		NOTINSTREAM: the catalog names a file the record stream does not hold.
@@ -194,7 +226,12 @@ static	EMSG_RECORD	s_msgtab [] = {
 	$VBKREC(VBACKUP$_PARITYERR,	"PARITYERR, Block: !UQ, Volume: !UL - the group beginning here does not agree with its parity: a block of it with a right CRC holds other bytes, nothing of it is rebuilt"),
 	$VBKREC(VBACKUP$_XATTRSKIP,	"XATTRSKIP, File: !AZ - an extended attribute not saved: it cannot be read, or is longer than 64 KB (on Windows: a stream)"),
 	$VBKREC(VBACKUP$_ZCHECK,	"ZCHECK, Offset: !UQ - a record compressed did not decompress to the same octets: it is stored uncompressed (a fault of VBACKUP: report it)"),
-	$VBKREC(VBACKUP$_NOTINSTREAM,	"NOTINSTREAM, File: !AZ - not restored: the catalog has it, the record stream does not, though no block was lost")
+	$VBKREC(VBACKUP$_NOTINSTREAM,	"NOTINSTREAM, File: !AZ - not restored: the catalog has it, the record stream does not, though no block was lost"),
+	$VBKREC(VBACKUP$_BADNUM,	"BADNUM, Column: !UL - !AZ"),
+	$VBKREC(VBACKUP$_CATCOUNT,	"CATCOUNT, Saveset: !AZ - its catalog holds !UQ entries, its trailer counts !UQ: the catalog is damaged or incomplete"),
+	$VBKREC(VBACKUP$_CATPLACE,	"CATPLACE, File: !AZ - its record was not at the place its catalog entry gives: it was found by reading the whole record stream"),
+	$VBKREC(VBACKUP$_NAMELOOKUP,	"NAMELOOKUP, !AZ: !AZ, errno: !SL - cannot be looked up (!AZ): !AZ"),
+	$VBKREC(VBACKUP$_NOTREGULAR,	"NOTREGULAR, File: !AZ - !AZ: nothing extracted")
 	};
 
 static	EMSG_RECORD_DESC	s_msgdsc = {
@@ -259,6 +296,52 @@ void	vbk$warned	(void)
 int	vbk$errors	(void)
 {
 	return	s_errors;
+}
+
+/*
+**  The name of the standard input in a message: "(standard input)", or what
+**  VBK$STDIN_NAMED made it - node::file, a saveset of another node read
+**  through a pipe (VBKRSH.C).  NULL or "" - "(standard input)" again.
+*/
+static	const char *	s_stdinname = "(standard input)";
+
+void	vbk$stdin_named	(
+	const	char *		a_name
+			)
+{
+	s_stdinname = (a_name && *a_name) ? a_name : "(standard input)";
+}
+
+/*
+**  A saveset as a message names it: "-" is the standard input, named as
+**  above; any other name as it is
+*/
+const char *	vbk$specname	(
+	const	char *		a_spec
+			)
+{
+	return	strcmp(a_spec, "-") ? a_spec : s_stdinname;
+}
+
+/*
+**  A saveset that VBK$RD_OPEN did not open, said: by its
+**  status - STS$K_WARN not a saveset (NOTSAVESET), STS$K_FATAL no memory
+**  (NOMEM), any other that it cannot be read (OPENIN, with the errno).
+**  Returns the condition signalled.
+*/
+int	vbk$openmsg	(
+		int		a_status,
+	const	char *		a_spec,
+		int		a_err
+			)
+{
+	if ( a_status == STS$K_WARN )
+		return	$VBKMSG(VBACKUP$_NOTSAVESET, vbk$specname(a_spec));
+
+	if ( a_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+	return	$VBKMSG(VBACKUP$_OPENIN, vbk$specname(a_spec), a_err, strerror(a_err));
 }
 
 /*
@@ -549,6 +632,36 @@ int	vbk$match	(
 **++
 **  FUNCTIONAL DESCRIPTION:
 **
+**	Is there a terminal for /CONFIRM to ask at - the one VBK$CONFIRM
+**	opens, /dev/tty?  Asked once at the start: without one every
+**	question would be answered QUIT.
+**
+**  FORMAL PARAMETERS:
+**
+**	None.
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- there is;
+**	STS$K_ERROR	- there is not (errno says why).
+**--
+*/
+int	vbk$tty_check	(void)
+{
+int	l_fd;
+
+	if ( 0 > (l_fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC)) )
+		return	STS$K_ERROR;
+
+	close(l_fd);
+
+	return	STS$K_SUCCESS;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
 **	Ask about one file under /CONFIRM, at the terminal: YES, NO, QUIT
 **	or ALL, as BACKUP asks; an empty answer is NO.
 **
@@ -641,11 +754,11 @@ const char *	l_spec = (const char *) a_arg;
 			break;
 
 		case	VBK$K_EV_MISSVOL:
-			$VBKMSG(VBACKUP$_MISSVOL, a_vol, l_spec);
+			$VBKMSG(VBACKUP$_MISSVOL, a_vol, VBK$SPECNAME(l_spec));
 			break;
 
 		case	VBK$K_EV_WRONGVOL:
-			$VBKMSG(VBACKUP$_WRONGVOL, a_vol, l_spec);
+			$VBKMSG(VBACKUP$_WRONGVOL, a_vol, VBK$SPECNAME(l_spec));
 			break;
 
 		case	VBK$K_EV_BADREC:

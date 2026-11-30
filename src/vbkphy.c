@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPHY"
-#define	__IDENT__	"X01-07"
-#define	__REV__		"1.7.0"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -42,6 +42,42 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		The restore /PHYSICAL: a DATAZ record the decoder had no memory for
+**		(VBK$DATA_GET STS$K_FATAL) is NOMEM and the restore stops, as for
+**		VBK$RD_NEXT; before, the record was passed by - FILDAMAGED (TheWorks
+**		todo of 29-NOV-2026).
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		The restore /PHYSICAL: no memory to read the records on (VBK$RD_NEXT
+**		STS$K_FATAL) is NOMEM and the restore stops, status 2; before, it was
+**		taken for the end of the saveset - FILDAMAGED and PHYSSUMM (TheWorks
+**		todo of 29-NOV-2026).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
+**		VBK$KEY_UNLOCK), not OPENIN or NOTSAVESET (TheWorks todo of
+**		29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		NOTSAVESET, OPENIN and PHYSNOTPHYS of a saveset name a pipe as the
+**		other messages do: "(standard input)", or node::file (VBK$SPECNAME)
+**		(TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		/proc/self/mountinfo and /proc/swaps parsed by $SCAN_FAO of StarLet
+**		1.9.1 (VBK$SCN_MNTSTATE, VBK$SCN_WORD), not by sscanf(): the mount
+**		IDs and the device must be numbers, the blanks single, where the
+**		kernel puts them.  A line that cannot be read in full (a mount point
+**		or options longer than their place, which sscanf() split) is logged
+**		with the column and is NEVER taken for "not mounted": when its device
+**		is this one, or cannot be read either, the device counts as mounted
+**		read-write and is refused; so is the head of a line longer than the
+**		8 KB buffer (its options may be cut), and so is any device when the
+**		mount table cannot be opened.  The tail of an overlong line is not
+**		taken for a line of its own.  A file name of /proc/swaps longer than 4095
+**		bytes is not swap (it was cut, and the stat() of the cut name failed).
+**
 **	X01-07		 5-OCT-2026	RRL
 **		Texts made by FAO; PHYSSUMM always.
 **
@@ -67,6 +103,7 @@
 #include	<linux/fs.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_PHYMAXDEV	256			/* A device and its partitions			*/
 
@@ -135,24 +172,40 @@ static	int	s_vbk$mounted	(
 			)
 {
 FILE *		l_f;
-char		l_line [8192];
-int		l_state = 0;
+char		l_line [8192], l_mnt [VBACKUP$K_SZ_PATH];
+size_t		l_len;
+int		l_state = 0, l_this, l_cont = 0;
 
+	/* No mount table, no answer: the device counts as mounted read-write, never as free */
 	if ( !(l_f = fopen("/proc/self/mountinfo", "re")) )
-		return	0;
+		{
+		$VBKFAOB(a_where, a_wsz, "(/proc/self/mountinfo cannot be opened, errno: !SL)", errno);
+
+		return	2;
+		}
 
 	while ( fgets(l_line, sizeof(l_line), l_f) )
 		{
-		unsigned	l_ma, l_mi;
-		char		l_mnt [4096], l_opts [1024];
+		/* The rest of a line longer than the buffer is no line of its own */
+		l_len	= strlen(l_line);
 
-		if ( 4 != sscanf(l_line, "%*s %*s %u:%u %*s %4095s %1023s", &l_ma, &l_mi, l_mnt, l_opts) )
+		if ( l_cont )
+			{
+			l_cont	= (l_len > 0) && (l_line [l_len - 1] != '\n');
+			continue;
+			}
+
+		l_cont	= (l_len > 0) && (l_line [l_len - 1] != '\n');
+
+		/*
+		**  A line that cannot be read is never "not mounted" for this device: VBK$SCN_MNTSTATE.
+		**  The head of a line longer than the buffer (no LF in it) is such a line: its options
+		**  may be cut ("rw" read as "r"), only its device counts.
+		*/
+		if ( !(l_this = vbk$scn_mntstate(l_line, l_len, l_cont, major(a_dev), minor(a_dev), l_mnt, sizeof(l_mnt))) )
 			continue;
 
-		if ( makedev(l_ma, l_mi) != a_dev )
-			continue;
-
-		if ( !strncmp(l_opts, "rw", 2) && ((l_opts [2] == ',') || !l_opts [2]) )
+		if ( l_this == 2 )
 			{
 			l_state	= 2;
 			vbk$strcpy(a_wsz, a_where, l_mnt);
@@ -208,7 +261,7 @@ int		l_held = 0;
 			char		l_spec [4096];
 			struct stat	l_st;
 
-			if ( (1 == sscanf(l_line, "%4095s", l_spec)) && (l_spec [0] == '/') && !stat(l_spec, &l_st)
+			if ( (1 & vbk$scn_word(l_line, strlen(l_line), l_spec, sizeof(l_spec), NULL)) && (l_spec [0] == '/') && !stat(l_spec, &l_st)
 				&& S_ISBLK(l_st.st_mode) && (l_st.st_rdev == a_dev) )
 				{
 				vbk$strcpy(a_wsz, a_what, "swap");
@@ -487,10 +540,10 @@ uint8_t *	l_zbuf = NULL;
 uint64_t	l_devsize = 0, l_outsize = 0, l_pos = 0, l_off, l_nbytes = 0, l_fsize = 0;
 uint32_t	l_len, l_pos2 = 0, l_vlen, l_sector, l_fileno = 0, l_dfno, l_n, l_crc = 0, l_fcrc = 0;
 uint16_t	l_type, l_tag;
-int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_hascrc = 0;
+int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_hascrc = 0, l_rdst;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, l_spec) : $VBKMSG(VBACKUP$_OPENIN, l_spec, l_rctx.err, strerror(l_rctx.err));
+		return	vbk$openmsg(l_status, l_spec, l_rctx.err);
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )
@@ -511,7 +564,7 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 		{
 		vbk$rd_close(&l_rctx);
 
-		return	$VBKMSG(VBACKUP$_PHYSNOTPHYS, l_spec);
+		return	$VBKMSG(VBACKUP$_PHYSNOTPHYS, VBK$SPECNAME(l_spec));
 		}
 
 	/* The output: a device - every guard - or an image file */
@@ -568,7 +621,7 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 		}
 
 	/* The one file of the saveset: its data where it was, zeros between */
-	while ( 1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( l_rctx.resync && l_fileno )
 			l_damaged = 1;
@@ -583,8 +636,17 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 			}
 		else if ( ((l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ)) && l_fileno )
 			{
-			if ( STS$K_SUCCESS != vbk$data_get(l_type, l_body, l_len, l_zbuf, &l_dfno, &l_off, &l_data, &l_n) )
+			int	l_dget;
+
+			if ( STS$K_SUCCESS != (l_dget = vbk$data_get(l_type, l_body, l_len, l_zbuf, &l_dfno, &l_off, &l_data, &l_n)) )
 				{
+				/* No memory to decompress it: as no memory to read on - NOMEM below, the restore stops */
+				if ( l_dget == STS$K_FATAL )
+					{
+					l_rdst	= STS$K_FATAL;
+					break;
+					}
+
 				l_damaged = 1;
 				continue;
 				}
@@ -621,6 +683,10 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			break;
 		}
+
+	/* No memory to read on: not the end of the saveset - what is written is incomplete, and NOMEM says why */
+	if ( (1 & l_status) && (l_rdst == STS$K_FATAL) )
+		l_status = $VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
 
 	/* The zeros after the last data, up to the size of the device saved - not beyond: the rest is not ours */
 	if ( (1 & l_status) && !(1 & s_vbk$zero(l_fd, l_isdev, l_pos, l_devsize)) )

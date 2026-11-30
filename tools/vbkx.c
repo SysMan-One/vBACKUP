@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26ECO06"
+#define	__REV__		"1.26.6"
 
 /*
 **++
@@ -87,6 +87,60 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO06	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL)
+**		is no memory - "want of memory", status 2 - not "a data record that
+**		makes no sense" and the file incomplete.  An OpenVMS saveset: no memory
+**		to judge its first block (S_VBKX$ISVMS, was "not a saveset"), to open it
+**		(was "is not a saveset") or for the table of the directories is said
+**		so and the reading stops, status 2; S_VBKX$VEND closes a file in hand
+**		as it is then (no path reaches it with one yet: only a directory
+**		takes memory) (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		No memory while the saveset is read - VBK$RD_NEXT STS$K_FATAL, or the
+**		table of the catalog, the FILE record kept, the FILENOs met, a
+**		directory whose times wait - is said once ("cannot be read on for
+**		want of memory"), l, x, p and t stop, status 2.  Before, it was taken
+**		for the end of the catalog or of the stream, or passed over: "the
+**		catalog is damaged" and the saveset read whole, files "not extracted"
+**		or "incomplete", "ends before its catalog", a listing short with
+**		status 0.  A file being written when it comes is closed as it is
+**		(TheWorks todo of 29-NOV-2026).  No memory for the table of the names
+**		given is said too (was status 2 without a word).
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory - VBK$RD_OPEN, or
+**		VBK$RD_SETKEY with the right passphrase - is said so ("cannot be read
+**		for want of memory"), status 2; before, "cannot be opened" or "is not a
+**		saveset" (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A saveset read from the standard input ("-") is named "(standard
+**		input)" in its messages and prompts, as VBACKUP names it
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		The entries of the catalog - at its place, or of a pipe as they come -
+**		are set against NENTRIES of the TRAILER: a catalog short of them is
+**		said and taken for one with a hole (l: the whole saveset is read; x
+**		and t by names: not "no such file"); the exit status is 1.  An entry
+**		the catalog table had no memory for is a hole too, not left out
+**		silently.  A pipe is read on past END to its TRAILER for that
+**		(TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		l: the catalog table set to none before the catalog is asked for.  No
+**		run read it unset - with a file the catalog is always asked for, and a
+**		stream does not free it - but GCC could not see that through the two
+**		tests of ISSTREAM, and -Og, -Os or -O1 -fsanitize with -Werror failed
+**		(maybe-uninitialized; TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The table of the names freed on the way out by the usage, by a saveset
+**		that does not open and by a wrong passphrase too (LeakSanitizer,
+**		TheWorks todo of 29-NOV-2026).
 **
 **	X01-22		 7-OCT-2026	RRL
 **		x and t: the catalog always set against the FILE records met, not only
@@ -190,6 +244,7 @@ typedef struct vbkx_dir_t			/* A directory whose mode and times wait	*/
 } VBKX$DIR;
 
 static	const char *	s_spec;			/* The saveset				*/
+static	const char *	s_name;			/* ... as messages name it: "-" is the standard input */
 static	const char *	s_outdir = ".";
 static	int		s_force, s_root, s_bad, s_bare, s_junk;
 
@@ -199,6 +254,7 @@ static	size_t		s_ndirs, s_szdirs;
 static	uint8_t *	s_seen;			/* FILENOs met in the stream, a bit each	*/
 static	int		s_gap;			/* Records were lost on the way: blocks, a SOLID */
 static	uint32_t	s_seensz;
+static	int		s_nomem;		/* No memory to read on: said, everything stops	*/
 
 
 static	void	s_vbkx$msg	(
@@ -213,6 +269,19 @@ va_list	l_ap;
 	vfprintf(stderr, a_fmt, l_ap);
 	va_end(l_ap);
 	fputc('\n', stderr);
+}
+
+
+/*
+**  No memory to read the saveset on: said once, and the reading stops -
+**  what was not reached is neither lost nor damaged, and is not named so
+*/
+static	void	s_vbkx$nomem	(void)
+{
+	if ( !s_nomem )
+		s_vbkx$msg("Saveset: %s, errno: %d - cannot be read on for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+
+	s_nomem	= 1;
 }
 
 
@@ -1122,8 +1191,13 @@ static	void	s_vbkx$defer	(
 		size_t		l_new = s_szdirs ? (s_szdirs * 2) : 256;
 		VBKX$DIR *	l_p = realloc(s_dirs, l_new * sizeof(VBKX$DIR));
 
+		/* Its mode and times would be left as they are, unsaid */
 		if ( !l_p )
+			{
+			s_vbkx$nomem();
+
 			return;
+			}
 
 		s_dirs		= l_p;
 		s_szdirs	= l_new;
@@ -1136,6 +1210,7 @@ static	void	s_vbkx$defer	(
 		s_dirs [s_ndirs].atime	= a_ent->atime;
 		s_ndirs++;
 		}
+	else	s_vbkx$nomem();
 }
 
 
@@ -1168,8 +1243,13 @@ uint32_t	l_byte = a_fileno / 8;
 		uint32_t	l_new = (l_byte + 1) * 2;
 		uint8_t *	l_p = realloc(s_seen, l_new);
 
+		/* Not marked, it would be named "not extracted" at the end */
 		if ( !l_p )
+			{
+			s_vbkx$nomem();
+
 			return;
+			}
 
 		memset(l_p + s_seensz, 0, l_new - s_seensz);
 		s_seen	 = l_p;
@@ -1237,7 +1317,11 @@ int		l_rc = 0;
 		uint8_t *	l_p = realloc(a_out->body, a_len);
 
 		if ( !l_p )
+			{
+			s_vbkx$nomem();
+
 			return;
+			}
 
 		a_out->body	= l_p;
 		a_out->bodysz	= a_len;
@@ -1426,7 +1510,7 @@ static	const uint8_t	l_zero [65536];
 
 /*
 **  A DATA or DATAZ record of the file being put back; a DATAZ that does
-**  not decompress leaves it incomplete
+**  not decompress leaves it incomplete; no memory to decompress it - S_NOMEM
 */
 static	void	s_vbkx$data	(
 		VBKX$OUT *	a_out,
@@ -1439,11 +1523,20 @@ static	uint8_t	s_zbuf [VBK$K_MAXDATA];
 const uint8_t *	l_data;
 uint64_t	l_off;
 uint32_t	l_n, l_fileno;
+int		l_status;
 
 	if ( !a_out->active )
 		return;
 
-	if ( STS$K_SUCCESS != vbk$data_get(a_type, a_body, a_len, s_zbuf, &l_fileno, &l_off, &l_data, &l_n) )
+	/* No memory to decompress it: not a bad record - said, and the reading stops */
+	if ( STS$K_FATAL == (l_status = vbk$data_get(a_type, a_body, a_len, s_zbuf, &l_fileno, &l_off, &l_data, &l_n)) )
+		{
+		s_vbkx$nomem();
+
+		return;
+		}
+
+	if ( l_status != STS$K_SUCCESS )
 		{
 		s_vbkx$msg("File: %s - a data record that makes no sense", a_out->name);
 		a_out->damaged	= 1;
@@ -1493,6 +1586,20 @@ int		l_hascrc = 0;
 		return;
 
 	a_out->active	= 0;
+
+	/* No memory to read on: closed as it is - not damaged, and not said so (NOMEM was) */
+	if ( s_nomem )
+		{
+		if ( !a_out->tostd && (a_out->fd >= 0) )
+#ifdef	_WIN32
+			_close(a_out->fd);
+#else
+			close(a_out->fd);
+#endif
+		a_out->fd	= -1;
+
+		return;
+		}
 
 	if ( a_body )
 		while ( 1 & vbk$tlv_next(a_body, a_len, &l_pos, &l_tag, &l_vlen, &l_val) )
@@ -1620,11 +1727,12 @@ static	void	s_vbkx$stream	(
 			)
 {
 const uint8_t *	l_body;
+uint64_t	l_ncat = 0, l_nent;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_files = 0, l_ended = 0, l_pass = 0;
+int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0, l_status = STS$K_SUCCESS;
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( !s_nomem && (1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL))) )
 		{
 		s_gap	|= a_rctx->resync;
 
@@ -1670,6 +1778,8 @@ int		l_files = 0, l_ended = 0, l_pass = 0;
 				s_vbkx$end(a_out, NULL, 0);
 
 			l_ended	= 1;
+			l_scat	= 1;
+			l_ncat	+= vbk$cat_count(l_body, l_len);
 			s_vbkx$lostcat(l_body, l_len, NULL, 0, s_gap || a_rctx->nlost);
 			}
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
@@ -1679,23 +1789,50 @@ int		l_files = 0, l_ended = 0, l_pass = 0;
 			}
 		}
 
+	/* No memory to read on: not the end of the stream - said, and nothing more */
+	if ( l_status == STS$K_FATAL )
+		s_vbkx$nomem();
+
 	if ( a_out->active )
 		s_vbkx$end(a_out, NULL, 0);
+
+	if ( s_nomem )
+		return;
 
 	/* The whole stream read, and no CATALOG or END at its end: what follows is not there - never "all done" */
 	if ( !a_one && !l_ended )
 		{
-		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete, or its last volumes are missing", s_spec);
+		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete, or its last volumes are missing", s_name);
 		s_bad	= 1;
 		s_gap	= 1;
+		}
+
+	/* A pipe knows its TRAILER - NENTRIES too - only at its end: read on past END to it, its catalog set against it */
+	if ( !a_one && l_scat && !s_gap )
+		{
+		while ( !a_rctx->trailer && (1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL))) )
+			;
+
+		/* No memory for the TRAILER: not a stream cut short */
+		if ( l_status == STS$K_FATAL )
+			s_vbkx$nomem();
+		else if ( !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
+			{
+			s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
+				s_name, (unsigned long long) l_ncat, (unsigned long long) l_nent);
+			s_bad	= 1;
+			}
 		}
 }
 
 
 /*
 **  The catalog, every entry with a copy of its own; NULL - none, or
-**  damaged (<*a_hole>: it has a hole, what is there is returned)
+**  damaged (<*a_hole>: it has a hole, what is there is returned), or no
+**  memory to read it (S_NOMEM, said)
 */
+static	void	s_vbkx$freecat	(VBKX$ENT *a_ents, size_t a_n);
+
 static	VBKX$ENT *	s_vbkx$catalog	(
 		VBK$RCTX *	a_rctx,
 		size_t *	a_n,
@@ -1706,6 +1843,7 @@ VBKX$ENT *	l_ents = NULL;
 size_t		l_n = 0, l_sz = 0;
 VBK$LOC		l_loc = {0};
 const uint8_t *	l_val, *l_body;
+uint64_t	l_ncat = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
 int		l_status;
@@ -1740,6 +1878,8 @@ int		l_status;
 		if ( l_type != VBK$K_RT_CATALOG )
 			continue;
 
+		l_ncat	+= vbk$cat_count(l_body, l_len);
+
 		for ( uint32_t l_off = 0; (l_off + 4) <= l_len; )
 			{
 			uint32_t	l_elen = vbk$get32(l_body + l_off);
@@ -1748,33 +1888,61 @@ int		l_status;
 			if ( (l_off + 4 + l_elen) > l_len )
 				break;
 
+			/* No room for an entry: not a catalog with a hole - no memory, and the reading stops */
 			if ( l_n == l_sz )
 				{
 				size_t		l_new = l_sz ? (l_sz * 2) : 1024;
 				VBKX$ENT *	l_p = realloc(l_ents, l_new * sizeof(VBKX$ENT));
 
 				if ( !l_p )
+					{
+					l_status = STS$K_FATAL;
 					break;
+					}
 
 				l_ents	= l_p;
 				l_sz	= l_new;
 				}
 
-			if ( (l_copy = malloc(l_elen ? l_elen : 1)) )
+			if ( !(l_copy = malloc(l_elen ? l_elen : 1)) )
 				{
-				memcpy(l_copy, l_body + l_off + 4, l_elen);
-
-				if ( 1 & s_vbkx$parse(l_copy, l_elen, &l_ents [l_n]) )
-					l_ents [l_n++].body = l_copy;
-				else	free(l_copy);
+				l_status = STS$K_FATAL;
+				break;
 				}
+
+			memcpy(l_copy, l_body + l_off + 4, l_elen);
+
+			if ( 1 & s_vbkx$parse(l_copy, l_elen, &l_ents [l_n]) )
+				l_ents [l_n++].body = l_copy;
+			else	free(l_copy);
 
 			l_off	+= 4 + l_elen;
 			}
+
+		if ( l_status == STS$K_FATAL )
+			break;
+		}
+
+	/* No memory to read it on: what is there of it is not the catalog */
+	if ( l_status == STS$K_FATAL )
+		{
+		s_vbkx$nomem();
+		s_vbkx$freecat(l_ents, l_n);
+
+		return	NULL;
 		}
 
 	*a_hole	|= a_rctx->resync || !(1 & l_status);
 	*a_n	= l_n;
+
+	/* Read whole, and still short of NENTRIES: a catalog with entries missing is one with a hole */
+	if ( !*a_hole && !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
+		{
+		s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
+			s_name, (unsigned long long) l_ncat, (unsigned long long) l_nent);
+		s_bad	= 1;
+		*a_hole	= 1;
+		}
 
 	return	l_ents;
 }
@@ -1858,13 +2026,13 @@ static	int	s_vbkx$list	(
 		VBK$RCTX *	a_rctx
 			)
 {
-VBKX$ENT *	l_ents, l_e;
-size_t		l_n;
+VBKX$ENT *	l_ents = NULL, l_e;
+size_t		l_n = 0;
 uint64_t	l_npres = 0;
 const uint8_t *	l_body;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_hole;
+int		l_hole, l_status;
 
 	/* A pipe ("-"): its catalog is at its end - it is listed as it is read, and that is no fault */
 	if ( !a_rctx->isstream && (l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) && !l_hole )
@@ -1882,14 +2050,18 @@ int		l_hole;
 		return	s_bad ? 1 : 0;
 		}
 
+	/* No memory to read the catalog: said, not "damaged" - and not read whole instead */
+	if ( s_nomem )
+		return	2;
+
 	if ( !a_rctx->isstream )
 		{
 		s_vbkx$freecat(l_ents, l_n);
-		s_vbkx$msg("Saveset: %s - %s: the whole saveset is read", s_spec, a_rctx->trailer ? "the catalog is damaged" : "no catalog");
+		s_vbkx$msg("Saveset: %s - %s: the whole saveset is read", s_name, a_rctx->trailer ? "the catalog is damaged" : "no catalog");
 		vbk$rd_rewind(a_rctx);
 		}
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			break;
@@ -1898,12 +2070,20 @@ int		l_hole;
 			s_vbkx$line(&l_e);
 		}
 
+	/* No memory to read on: the listing is short, and that is said - not the end of the saveset (a pipe's TRAILER among it) */
+	if ( l_status == STS$K_FATAL )
+		{
+		s_vbkx$nomem();
+
+		return	2;
+		}
+
 	/* A pipe read through to its TRAILER is whole; one that stopped short, or a saveset without its catalog, is not */
 	if ( a_rctx->isstream && !s_bad && (a_rctx->trailer || a_rctx->trlraw) )
 		return	0;
 
 	if ( a_rctx->isstream && !a_rctx->trailer && !a_rctx->trlraw )
-		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete", s_spec);
+		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete", s_name);
 
 	return	1;
 }
@@ -1922,8 +2102,8 @@ VBKX$ENT *	l_ents;
 size_t		l_n;
 int		l_hole, l_lossy = s_gap || (a_rctx->nlost != 0);
 
-	/* Nothing lost and no catalog: nothing to set the stream against, and nothing to say */
-	if ( !(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) && !l_lossy )
+	/* Nothing lost and no catalog: nothing to set the stream against, and nothing to say; no memory for it: NOMEM said */
+	if ( (!(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) && !l_lossy) || s_nomem )
 		return;
 
 	for ( size_t i = 0; i < l_n; i++ )
@@ -1935,7 +2115,7 @@ int		l_hole, l_lossy = s_gap || (a_rctx->nlost != 0);
 			}
 
 	if ( !l_ents || l_hole )
-		s_vbkx$msg("Saveset: %s - %s: files missing from the output cannot all be named", s_spec,
+		s_vbkx$msg("Saveset: %s - %s: files missing from the output cannot all be named", s_name,
 			a_rctx->trailer ? "the catalog is damaged" : "there is no catalog");
 
 	s_vbkx$freecat(l_ents, l_n);
@@ -1963,21 +2143,25 @@ int		l_hole, l_found = 0;
 		s_vbkx$stream(a_rctx, &l_out, a_make, 0, NULL);
 
 		/* Always, not only after a loss: a file of the catalog the stream did not give is never left out silently */
-		if ( !a_rctx->isstream )
+		if ( !a_rctx->isstream && !s_nomem )
 			s_vbkx$lost(a_rctx, NULL, 0);
 		}
 	else	{
 		if ( a_rctx->isstream )
 			{
 			s_vbkx$msg("Saveset: %s - a pipe has its catalog at its end: names cannot be looked up; give no names to extract it all,"
-				" or keep the stream in a file", s_spec);
+				" or keep the stream in a file", s_name);
 
 			return	2;
 			}
 
 		if ( !(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) )
 			{
-			s_vbkx$msg("Saveset: %s - %s: names cannot be looked up; give no names to extract it all", s_spec,
+			/* No memory for it: NOMEM said */
+			if ( s_nomem )
+				return	2;
+
+			s_vbkx$msg("Saveset: %s - %s: names cannot be looked up; give no names to extract it all", s_name,
 				a_rctx->trailer ? "the catalog cannot be read" : "there is no catalog");
 
 			return	2;
@@ -2027,6 +2211,10 @@ int		l_hole, l_found = 0;
 
 			s_vbkx$stream(a_rctx, &l_out, a_make, l_e->fileno ? l_e->fileno : UINT32_MAX, l_asp);
 
+			/* No memory to read on: NOMEM said, the names not reached are not named */
+			if ( s_nomem )
+				break;
+
 			if ( !s_vbkx$isseen(l_e->fileno) )
 				{
 				s_vbkx$msg("File: %.*s - not extracted: its records were lost in bad blocks", (int) l_e->pathlen, l_e->path);
@@ -2039,9 +2227,12 @@ int		l_hole, l_found = 0;
 
 		s_vbkx$freecat(l_ents, l_n);
 
-		if ( !l_found )
+		/* Not in a catalog with a hole: not "no such file" - the saveset may still hold it */
+		if ( !l_found && !s_nomem )
 			{
-			s_vbkx$msg("Saveset: %s - no such file in it", s_spec);
+			if ( l_hole )
+				s_vbkx$msg("Saveset: %s - not in its catalog, which is damaged or incomplete: give no names to extract it all", s_name);
+			else	s_vbkx$msg("Saveset: %s - no such file in it", s_name);
 
 			return	2;
 			}
@@ -2052,7 +2243,7 @@ int		l_hole, l_found = 0;
 	if ( a_make )
 		s_vbkx$dirs();
 
-	return	s_bad ? 1 : 0;
+	return	s_nomem ? 2 : s_bad ? 1 : 0;
 }
 
 
@@ -2187,7 +2378,8 @@ typedef struct vbkx_vout_t
 } VBKX$VOUT;
 
 /*
-**  Is the saveset one of OpenVMS BACKUP: its first block judged
+**  Is the saveset one of OpenVMS BACKUP: its first block judged.  1 - it
+**  is, 0 - it is not, -1 - no memory to tell
 */
 static	int	s_vbkx$isvms	(
 	const	char *		a_spec
@@ -2212,6 +2404,7 @@ struct stat	l_st;
 		l_is	= (l_got >= VBK$K_VMSHDR) && (1 & vbk$vms_probe(l_blk, VBK$K_VMSHDR));
 		free(l_blk);
 		}
+	else	l_is	= -1;			/* Not "not one": that cannot be told */
 
 	vbk$os_close(l_fd);
 
@@ -2402,6 +2595,20 @@ static	void	s_vbkx$vend	(
 		VBKX$VOUT *	a_o
 			)
 {
+	/* No memory to read on: closed as it is - not damaged, and not said so (NOMEM was) */
+	if ( s_nomem )
+		{
+		if ( a_o->fd >= 0 )
+#ifdef	_WIN32
+			_close(a_o->fd);
+#else
+			close(a_o->fd);
+#endif
+		a_o->fd	= -1;
+
+		return;
+		}
+
 	if ( (a_o->fd >= 0) || a_o->tostd )
 		vbk$vms_cnvend(&a_o->cnv);
 
@@ -2437,17 +2644,20 @@ char		l_prev [VBK$K_VMSNAME] = "";
 int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 
 	if ( 0 > (l_fd = vbk$os_open(s_spec)) )
-		return	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_spec, errno, strerror(errno)), 2;
+		return	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_name, errno, strerror(errno)), 2;
 
 	if ( !(1 & (l_status = vbk$vms_open(&l_vms, l_fd, s_vbkx$event, NULL))) )
 		{
 		vbk$os_close(l_fd);
 
-		return	s_vbkx$msg("File: %s - is not a saveset", s_spec), 2;
+		if ( l_status == STS$K_FATAL )
+			return	s_vbkx$msg("File: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM)), 2;
+
+		return	s_vbkx$msg("File: %s - is not a saveset", s_name), 2;
 		}
 
 	if ( l_vms.nocrc && (a_op == 't') )
-		s_vbkx$msg("Saveset: %s - written /NOCRC: its blocks carry no CRC, damage in them cannot be seen", s_spec);
+		s_vbkx$msg("Saveset: %s - written /NOCRC: its blocks carry no CRC, damage in them cannot be seen", s_name);
 
 	if ( (a_op == 'x') && s_vbkx$os_outdir(s_outdir) )
 		{
@@ -2462,7 +2672,8 @@ int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 	l_o.fd		= -1;
 	l_o.tostd	= (a_op == 'p');
 
-	while ( 1 & vbk$vms_next(&l_vms, &l_rec) )
+	/* No memory to go on (the table of the directories): said, the reading stops */
+	while ( !s_nomem && (1 & vbk$vms_next(&l_vms, &l_rec)) )
 		{
 		if ( l_rec.rtype == VBK$K_VMSRT_FILE )
 			{
@@ -2551,17 +2762,21 @@ int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 		s_vbkx$os_outclose();
 		}
 
+	/* No memory to read on: said, and nothing more - the names not reached are not named */
+	if ( s_nomem )
+		return	2;
+
 	if ( (a_op == 'p') && !l_found )
-		return	s_vbkx$msg("Saveset: %s - no such file in it", s_spec), 2;
+		return	s_vbkx$msg("Saveset: %s - no such file in it", s_name), 2;
 
 	if ( (a_op == 'x') && a_nnames && !l_files )
-		return	s_vbkx$msg("Saveset: %s - no such file in it", s_spec), 2;
+		return	s_vbkx$msg("Saveset: %s - no such file in it", s_name), 2;
 
 	if ( (a_op == 'p') && fflush(stdout) )
 		return	2;
 
 	if ( (a_op == 't') && !s_bad )
-		printf("%s: an OpenVMS BACKUP saveset, all files read, %s\n", s_spec, l_vms.nocrc ? "no CRC to check (/NOCRC)" : "all block CRCs match");
+		printf("%s: an OpenVMS BACKUP saveset, all files read, %s\n", s_name, l_vms.nocrc ? "no CRC to check (/NOCRC)" : "all block CRCs match");
 
 	return	s_bad ? 1 : 0;
 }
@@ -2629,6 +2844,7 @@ const char *	l_keyfile = NULL;
 
 	l_op	= argv [1] [0];
 	s_spec	= argv [2];
+	s_name	= strcmp(s_spec, "-") ? s_spec : "(standard input)";
 #ifdef	_WIN32
 	s_root	= 0;
 #else
@@ -2636,7 +2852,11 @@ const char *	l_keyfile = NULL;
 #endif
 
 	if ( !(l_names = calloc((size_t) argc, sizeof(char *))) )
+		{
+		s_vbkx$msg("Saveset: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+
 		return	2;
+		}
 
 	for ( int i = 3; i < argc; i++ )
 		{
@@ -2656,10 +2876,22 @@ const char *	l_keyfile = NULL;
 		}
 
 	if ( ((l_op == 'p') && (l_nnames != 1)) || (((l_op == 'l') || (l_op == 't')) && l_nnames) )
-		return	s_vbkx$usage();
+		{
+		free(l_names);
 
-	/* A saveset of OpenVMS BACKUP: read by VBKVMS.C */
-	if ( s_vbkx$isvms(s_spec) )
+		return	s_vbkx$usage();
+		}
+
+	/* A saveset of OpenVMS BACKUP: read by VBKVMS.C; no memory to tell - said, not taken for "not one" */
+	if ( 0 > (l_rc = s_vbkx$isvms(s_spec)) )
+		{
+		s_vbkx$msg("File: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+		free(l_names);
+
+		return	2;
+		}
+
+	if ( l_rc )
 		{
 		l_rc	= s_vbkx$vms(l_op, l_names, l_nnames);
 		free(l_names);
@@ -2671,8 +2903,12 @@ const char *	l_keyfile = NULL;
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, s_spec, s_vbkx$event, NULL))) )
 		{
 		if ( l_status == STS$K_WARN )
-			s_vbkx$msg("File: %s - is not a saveset", s_spec);
-		else	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_spec, l_rctx.err ? l_rctx.err : errno, strerror(l_rctx.err ? l_rctx.err : errno));
+			s_vbkx$msg("File: %s - is not a saveset", s_name);
+		else if ( l_status == STS$K_FATAL )
+			s_vbkx$msg("File: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+		else	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_name, l_rctx.err ? l_rctx.err : errno, strerror(l_rctx.err ? l_rctx.err : errno));
+
+		free(l_names);
 
 		return	2;
 		}
@@ -2684,24 +2920,27 @@ const char *	l_keyfile = NULL;
 	if ( l_rctx.crypt )
 		{
 		char	l_pass [VBK$K_PASSMAX + 2];
-		int	l_plen = s_vbkx$pass(l_keyfile, s_spec, l_pass, sizeof(l_pass));
+		int	l_plen = s_vbkx$pass(l_keyfile, s_name, l_pass, sizeof(l_pass));
 
 		l_status = (l_plen > 0) ? vbk$rd_setkey(&l_rctx, l_pass, (size_t) l_plen) : STS$K_ERROR;
 		vbk$crp_wipe(l_pass, sizeof(l_pass));
 
 		if ( (l_plen > 0) && (l_status == STS$K_ERROR) )
-			s_vbkx$msg("Saveset: %s - the passphrase does not open it", s_spec);
+			s_vbkx$msg("Saveset: %s - the passphrase does not open it", s_name);
+		else if ( l_status == STS$K_FATAL )
+			s_vbkx$msg("Saveset: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
 
-		if ( l_status == STS$K_ERROR )
+		if ( (l_status == STS$K_ERROR) || (l_status == STS$K_FATAL) )
 			{
 			vbk$rd_close(&l_rctx);
+			free(l_names);
 
 			return	2;
 			}
 
 		if ( l_status == STS$K_WARN )
 			{
-			s_vbkx$msg("Saveset: %s - its trailer fails its authentication: read as a saveset without a catalog", s_spec);
+			s_vbkx$msg("Saveset: %s - its trailer fails its authentication: read as a saveset without a catalog", s_name);
 			s_bad	= 1;
 			}
 		}
@@ -2735,7 +2974,7 @@ const char *	l_keyfile = NULL;
 			l_rc	= s_vbkx$extract(&l_rctx, NULL, 0, 0, 0);
 
 			if ( !l_rc )
-				printf("%s: all files read, all checksums match\n", s_spec);
+				printf("%s: all files read, all checksums match\n", s_name);
 		}
 
 	vbk$rd_close(&l_rctx);

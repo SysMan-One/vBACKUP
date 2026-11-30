@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X01-23"
+#define	__IDENT__	"X.01-26"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.23.0"
+#define	__REV__		"1.26.0"
 #endif
 
 /*
@@ -29,6 +29,10 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBK$RD_CATCOUNT and VBK$CAT_COUNT: the entries of the catalog set
+**		against NENTRIES (TheWorks todo of 29-NOV-2026).
 **
 **	X01-23		 7-OCT-2026	RRL
 **		BATCH, BSLOT, BN, BPOS, BMAP, BEND: batch mode; SOLBUF.
@@ -189,6 +193,8 @@ int	vbk$rd_rewind	(VBK$RCTX *a_ctx);
 int	vbk$rd_seek	(VBK$RCTX *a_ctx, const VBK$LOC *a_loc);
 void	vbk$rd_batch	(VBK$RCTX *a_ctx);
 int	vbk$rd_next	(VBK$RCTX *a_ctx, uint16_t *a_type, const uint8_t **a_body, uint32_t *a_len, VBK$LOC *a_loc);
+int	vbk$rd_catcount	(const VBK$RCTX *a_ctx, uint64_t a_count, uint64_t *a_nentries);
+uint32_t vbk$cat_count	(const uint8_t *a_body, uint32_t a_len);
 
 #ifdef	__cplusplus
 }

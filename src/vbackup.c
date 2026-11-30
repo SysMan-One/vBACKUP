@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBACKUP"
-#define	__IDENT__	"X01-25"
-#define	__REV__		"1.25.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -40,6 +40,107 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		A saveset of OpenVMS BACKUP whose first block there is no memory to
+**		judge (VBK$VMS_ISSS STS$K_FATAL) is NOMEM, status 2; before, it was
+**		taken for a file that is no saveset - NOTSAVESET, or with an output
+**		a copy of the saveset file (VBKVMS).  In the modules (X.01-26 not yet
+**		released): a DATAZ or a SOLID record the LZMA decoder had no memory for
+**		is no memory - NOMEM and the reader stops - not a bad record (VBKLZ4,
+**		VBKRD; the restore, /EXTRACT, /PHYSICAL, /COMPARE, VBKRST, VBKPHY,
+**		VBKCMP; vbkx, the WCX plugin); vbkx says so for an OpenVMS saveset too
+**		(VBKX) (TheWorks todos of 29-NOV-2026).
+**
+**		/CONFIRM is refused at the start (QUALUSE) when there is no terminal
+**		to ask at (VBK$TTY_CHECK): every answer was QUIT, and a save closed
+**		a short saveset with success.  In the modules (X.01-26 not yet
+**		released): a catalog spool that fails its flush or its read fails the
+**		save; the readers - /LIST, the restore, /VERIFY and /COMPARE, the
+**		journal rebuild, vbkx - set the entries of a catalog against NENTRIES
+**		of the TRAILER (CATCOUNT; VBKSAV, VBKRD, VBKLST, VBKRST, VBKCMP,
+**		VBKJNL, VBKX).  A base REALPATH cannot resolve stops the walk; the
+**		USER of the SUMMARY and the items of the journal of /RECORD short of
+**		memory fail (VBKWLK, VBKSAV, VBKJNL).  The names of owners are looked
+**		up with a buffer that grows on ERANGE (VBKATR) (TheWorks todos of
+**		29-NOV-2026).
+**
+**		A saveset of another node read through the standard input (node::file
+**		as the input, and the read back of /VERIFY of a save to node::file) is
+**		named node::file in the messages that name the standard input
+**		(VBK$STDIN_NAMED); 08691d3 made them say "(standard input)".  In the
+**		modules (X.01-26 not yet released): OPENIN, NOTSAVESET, MISSVOL,
+**		WRONGVOL and WRONGKEY name a pipe so too; the journal rebuild from a
+**		pipe reads its catalog as it comes (VBKJNL); a save whose lookup of
+**		the name of an owner or a group fails with an error says it once
+**		(NAMELOOKUP, VBKATR); /EXTRACT of a file that is not a regular one is
+**		NOTREGULAR alone, and a catalog place in a SOLID that does not hold
+**		the file is CATPLACE (VBKRST) (TheWorks todos of 29-NOV-2026).
+**
+**		In the modules (this one unchanged, X.01-26 not yet released): a
+**		saveset that does not open for want of memory - its SUMMARY, its
+**		TRAILER (of a file, or where a pipe gives it), what the passphrase
+**		opens - is NOMEM on every path (VBKRD, VBK$OPENMSG of VBKMSG,
+**		VBKKEY): /LIST, the restore, /COMPARE, /VERIFY, the image and the
+**		physical restore stop with it, the journal rebuild is not written
+**		(VBKJNL), vbkx and the WCX plugin say so (E_NO_MEMORY); before,
+**		OPENIN, NOTSAVESET or NOTRAILER, and the rebuild recorded 0 files
+**		(TheWorks todo of 29-NOV-2026).
+**
+**		In the modules (this one unchanged, X.01-26 not yet released): no
+**		memory while /EXTRACT or the restore /PHYSICAL reads a saveset already
+**		open is NOMEM, and it stops (VBKRST, VBKPHY); vbkx says "cannot be read
+**		on for want of memory" and stops with status 2 (VBKX), the WCX plugin
+**		E_NO_MEMORY (VBKWCX); before, it was taken for the end of the catalog
+**		or of the stream (TheWorks todo of 29-NOV-2026).
+**
+**		In the modules (this one unchanged, X.01-26 not yet released):
+**		/EXTRACT of a name whose catalog place cannot be reached searches the
+**		record stream (CATPLACE when found there, nothing lost), and one the
+**		stream lacks too is FILLOST or NOTINSTREAM, not NOTFOUND; a file cut
+**		before its FEND is FILDAMAGED (VBKRST); a restore whose lookup of an
+**		owner or a group by name fails with an error (EIO of an LDAP) says it
+**		once for the name (NAMELOOKUP) and keeps the numeric id (VBKATR); the
+**		standard input is "(standard input)" in CATCOUNT, NOTRAILER, NOTINCR
+**		and UNNAMED (VBKRST, VBKLST, VBKCMP, VBKJNL) and in the messages of
+**		vbkx (TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
+**		In the modules (this one unchanged, X.01-26 not yet released): an
+**		out-of-memory on the way of a save - the walk, a catalog entry, the
+**		hard link table, a record body, a group of small files, the ring of
+**		the compression - fails the save with NOMEM and FATALSAVE, the
+**		saveset left without a TRAILER; it was closed as complete, short of
+**		entries (VBKSAV, VBKZPL, VBKWLK).  The check of a compressed record
+**		that has no memory to decompress it stores the record as it is, no
+**		ZCHECK (VBKLZ4).  An encrypted save whose writer thread cannot be
+**		started stops its sealers and seals the blocks itself: it wrote them
+**		unsealed and ended with success (VBKWRT).  The name of an owner not
+**		looked up for want of memory is NOMEM, not a file saved without it
+**		(VBKATR; VBKSAV, VBKCPY, VBKIMG; TheWorks todo of 29-NOV-2026).
+**
+**		In the modules (this one unchanged, X.01-26 not yet released): the
+**		ring of the compression lets go every catalog entry and group of
+**		small files it holds when the saveset fails, and the save the entry
+**		of the file in hand (VBKSAV, VBKZPL); the standard input of a saveset
+**		"-" is never closed by the library (VBKRD); vbkx builds at -Og and -Os
+**		with -Werror (TheWorks todos of 29-NOV-2026).
+**
+**		What the command line allocates - the words of a parameter with
+**		qualifiers glued to it, node::file of a remote saveset - is kept
+**		in S_OWNED and freed when the command is over: MAIN is now a frame
+**		around S_VBK$MAIN.  A copy of a word that keeps no parameter is
+**		freed at once (LeakSanitizer, TheWorks todo of 29-NOV-2026).
+**
+**		/VOLUME_SIZE and /BY_OWNER (strings to the CLI) parsed by $SCAN_FAO
+**		of StarLet 1.9.1 (VBKSCN.C), not by strtoull()/strtoul(): a junk
+**		suffix, a sign, a blank and a size that does not fit 64 bits once
+**		multiplied (it was shifted out) refused; a user ID above 4294967295
+**		(it wrapped: 4294967296 was root), a sign, a blank refused.  IVQUAL
+**		as before, then BADNUM with the column.  /BLOCK_SIZE, /GROUP_SIZE,
+**		/PARITY and /LEVEL stay with strtoull(.., 0): they are CLI$K_NUM,
+**		which the CLI has already checked whole, in its own language of
+**		decimal, 0x hexadecimal and 0 octal.  The identification in the
+**		form X.aa-bb.
 **
 **	X01-25		20-OCT-2026	RRL
 **		Stage 21: the releases by GitHub Actions - .github/workflows/
@@ -176,6 +277,7 @@
 #include	<grp.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 /*
 **  Indices of the qualifier table; the table is kept in exactly this order
@@ -479,36 +581,20 @@ unsigned	l_state = 0;
 
 
 /*
-**  A size with an optional binary suffix K, M, G, T
+**  A value of a qualifier that $SCAN_FAO refused (VBKSCN.C): IVQUAL as for
+**  any bad value, then BADNUM - the column and what is wrong there
 */
-static	int	s_vbk$cvtsize	(
+static	int	s_vbk$badnum	(
 	const	char *		a_str,
-		uint64_t *	a_size
+	const	char *		a_qual,
+		int		a_sts,
+		size_t		a_pos
 			)
 {
-char *		l_end;
-uint64_t	l_v;
+	$VBKMSG(VBACKUP$_IVQUAL, a_str, a_qual);
+	$VBKMSG(VBACKUP$_BADNUM, (unsigned) a_pos + 1, vbk$scn_why(a_sts));
 
-	errno	= 0;
-	l_v	= strtoull(a_str, &l_end, 10);
-
-	if ( errno || (l_end == a_str) )
-		return	STS$K_ERROR;
-
-	switch ( *l_end )
-		{
-		case	'k':	case	'K':	l_v <<= 10;	l_end++;	break;
-		case	'm':	case	'M':	l_v <<= 20;	l_end++;	break;
-		case	'g':	case	'G':	l_v <<= 30;	l_end++;	break;
-		case	't':	case	'T':	l_v <<= 40;	l_end++;	break;
-		}
-
-	if ( *l_end && strcasecmp(l_end, "B") )
-		return	STS$K_ERROR;
-
-	*a_size	= l_v;
-
-	return	STS$K_SUCCESS;
+	return	VBACKUP$_IVQUAL;
 }
 
 
@@ -570,7 +656,8 @@ static	int	s_vbk$options	(
 {
 char		l_str [VBACKUP$K_SZ_PATH];
 uint64_t	l_v;
-int		l_neg;
+size_t		l_pos;
+int		l_neg, l_sts;
 ASC		l_val;
 
 	if ( 1 & s_vbk$getstr(a_clictx, VBACKUP$K_QUAL_BLOCK_SIZE, l_str, sizeof(l_str)) )
@@ -609,7 +696,10 @@ ASC		l_val;
 
 	if ( 1 & s_vbk$getstr(a_clictx, VBACKUP$K_QUAL_VOLUME_SIZE, l_str, sizeof(l_str)) )
 		{
-		if ( !(1 & s_vbk$cvtsize(l_str, &l_v)) || (l_v < ((uint64_t) (a_opts->grpsz + a_opts->parity + 2) * a_opts->bsize)) )
+		if ( !(1 & (l_sts = vbk$scn_size(l_str, strlen(l_str), &l_v, &l_pos))) )
+			return	s_vbk$badnum(l_str, "VOLUME_SIZE", l_sts, l_pos);
+
+		if ( l_v < ((uint64_t) (a_opts->grpsz + a_opts->parity + 2) * a_opts->bsize) )
 			return	$VBKMSG(VBACKUP$_IVQUAL, l_str, "VOLUME_SIZE");
 
 		a_opts->volsize	= (l_v / a_opts->bsize) * a_opts->bsize;
@@ -702,16 +792,13 @@ ASC		l_val;
 	if ( 1 & s_vbk$getstr(a_clictx, VBACKUP$K_QUAL_BY_OWNER, l_str, sizeof(l_str)) )
 		{
 		struct passwd	*l_pw = getpwnam(l_str);
-		char		*l_end;
 
+		/* Not a user name: a user ID, decimal, that fits uid_t (no wrap-around to another user) */
 		if ( l_pw )
 			a_opts->byowner	= l_pw->pw_uid;
-		else	{
-			a_opts->byowner	= (uid_t) strtoul(l_str, &l_end, 10);
-
-			if ( *l_end || (l_end == l_str) )
-				return	$VBKMSG(VBACKUP$_IVQUAL, l_str, "BY_OWNER");
-			}
+		else if ( 1 & (l_sts = vbk$scn_dec(l_str, strlen(l_str), UINT32_MAX, &l_v, &l_pos)) )
+			a_opts->byowner	= (uid_t) l_v;
+		else	return	s_vbk$badnum(l_str, "BY_OWNER", l_sts, l_pos);
 
 		a_opts->hasowner = 1;
 		}
@@ -734,6 +821,10 @@ ASC		l_val;
 
 	if ( s_vbk$present(a_clictx, VBACKUP$K_QUAL_CONFIRM, &l_neg) )
 		a_opts->confirm	= !l_neg;
+
+	/* /CONFIRM asks at the terminal: without one each answer would be QUIT - a save cut short - so none is begun */
+	if ( a_opts->confirm && !(1 & vbk$tty_check()) )
+		return	$VBKMSG(VBACKUP$_QUALUSE, "CONFIRM", "there is no terminal to ask at (/dev/tty): give it only in an interactive session");
 
 	if ( s_vbk$present(a_clictx, VBACKUP$K_QUAL_REPLACE, &l_neg) )
 		a_opts->replace	= !l_neg;
@@ -976,7 +1067,27 @@ static	int	s_vbk$haswild	(
 }
 
 
-int	main	(
+/*
+**  What the parsing of the command line allocates and the command uses to
+**  its end: the copies of the words with qualifiers glued to them (one per
+**  parameter kept), their qualifiers (one per slot of L_ARGV), node::file
+**  of a saveset on another node.  Freed by MAIN when the command is over.
+*/
+static	char *	s_owned [2 + VBACKUP$K_MAXSPEC + 64 + 1];
+static	int	s_nowned;
+
+static	char *	s_vbk$own	(
+		char *		a_p
+			)
+{
+	if ( a_p && (s_nowned < (int) $ARRSZ(s_owned)) )
+		s_owned [s_nowned++] = a_p;
+
+	return	a_p;
+}
+
+
+static	int	s_vbk$main	(
 		int		a_argc,
 		char **		a_argv
 		)
@@ -1089,13 +1200,14 @@ size_t		l_cmdlen = 0;
 				l_e	= l_e ? l_e : l_p + strlen(l_p);
 
 				if ( l_argc < (int) $ARRSZ(l_argv) )
-					l_argv [l_argc++] = strndup(l_p, (size_t) (l_e - l_p));
+					l_argv [l_argc++] = s_vbk$own(strndup(l_p, (size_t) (l_e - l_p)));
 				}
 
 			l_w [l_cut] = '\0';
 
 			if ( l_cut && (l_wordcnt < (int) $ARRSZ(l_words)) )
-				l_words [l_wordcnt++] = l_w;
+				l_words [l_wordcnt++] = s_vbk$own(l_w);
+			else	free(l_w);
 
 			continue;
 			}
@@ -1182,13 +1294,17 @@ size_t		l_cmdlen = 0;
 	vbk$strcpy(sizeof(l_outwords), l_outwords, l_opts.output);
 
 	if ( (l_opts.ninput == 1) && vbk$rsh_parse(l_opts.input [0], l_rinnode, sizeof(l_rinnode), &l_rinfile) )
+		{
+		/* The messages name the saveset where it is, not the pipe it comes through */
+		vbk$stdin_named(l_inwords);
 		l_opts.input [0] = l_dash;
+		}
 
 	if ( vbk$rsh_parse(l_opts.output, l_routnode, sizeof(l_routnode), &l_routfile) )
 		{
 		/* The journal names the saveset where it is: node::file */
 		vbk$strcpy(sizeof(l_opts.outnode), l_opts.outnode, l_opts.output);
-		l_routfile = strdup(l_routfile);
+		l_routfile = s_vbk$own(strdup(l_routfile));
 		vbk$strcpy(sizeof(l_opts.output), l_opts.output, "-");
 		}
 
@@ -1200,8 +1316,18 @@ size_t		l_cmdlen = 0;
 	*/
 	l_status = STS$K_SUCCESS;
 
-	/* A saveset of OpenVMS BACKUP: known by its first block, read by VBKVMS.C */
-	l_vms = (l_opts.ninput == 1) && !s_vbk$haswild(l_opts.input [0]) && (1 & vbk$vms_isss(l_opts.input [0]));
+	/* A saveset of OpenVMS BACKUP: known by its first block, read by VBKVMS.C; no memory to tell - said, not taken for a file */
+	l_vms = ((l_opts.ninput == 1) && !s_vbk$haswild(l_opts.input [0])) ? vbk$vms_isss(l_opts.input [0]) : STS$K_WARN;
+
+	if ( l_vms == STS$K_FATAL )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		__cli$cleanup(l_clictx);
+
+		return	VBACKUP$K_EXIT_ERROR;
+		}
+
+	l_vms	= (l_vms == STS$K_SUCCESS);
 
 	for ( unsigned i = 0; (i < l_opts.ninput) && (l_status == STS$K_SUCCESS); i++ )
 		l_status = l_vms ? STS$K_SUCCESS : s_vbk$haswild(l_opts.input [i]) ? STS$K_WARN : vbk$rd_probe(l_opts.input [i]);
@@ -1233,7 +1359,7 @@ size_t		l_cmdlen = 0;
 	if ( (l_opts.op == VBACKUP$K_OP_EXTRACT) || (l_opts.op == VBACKUP$K_OP_COMPARE) || (l_opts.op == VBACKUP$K_OP_LIST) )
 		if ( (l_status != STS$K_SUCCESS) || (l_opts.ninput != 1) )
 			{
-			$VBKMSG(VBACKUP$_NOTSAVESET, l_opts.input [0]);
+			$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_opts.input [0]));
 			__cli$cleanup(l_clictx);
 
 			return	VBACKUP$K_EXIT_ERROR;
@@ -1423,7 +1549,7 @@ size_t		l_cmdlen = 0;
 		default:
 			/* An input given that is not there: said by its name, not as a missing parameter */
 			if ( !l_opts.output [0] && (l_status == STS$K_ERROR) )
-				$VBKMSG(VBACKUP$_OPENIN, l_opts.input [0], ENOENT, strerror(ENOENT));
+				$VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_opts.input [0]), ENOENT, strerror(ENOENT));
 			else if ( !l_opts.output [0] )
 				$VBKMSG(VBACKUP$_NOPARAM, "output specification");
 			else	$VBKMSG(VBACKUP$_IVOP, "the input does not exist - and for a save the output must be named .bck or .sav, or /SAVE_SET given");
@@ -1441,6 +1567,7 @@ size_t		l_cmdlen = 0;
 
 		if ( 1 & vbk$rsh_open(l_routnode, l_routfile, 0, 0, &l_vpid) )
 			{
+			vbk$stdin_named(l_outwords);
 			vbk$compare(&l_opts, "-");
 			vbk$rsh_close(l_routnode, 0, 0, l_vpid);
 			}
@@ -1461,4 +1588,18 @@ size_t		l_cmdlen = 0;
 	__cli$cleanup(l_clictx);
 
 	return	vbk$exitcode();
+}
+
+
+int	main	(
+		int		a_argc,
+		char **		a_argv
+		)
+{
+int	l_rc = s_vbk$main(a_argc, a_argv);
+
+	for ( int i = 0; i < s_nowned; i++ )
+		free(s_owned [i]);
+
+	return	l_rc;
 }

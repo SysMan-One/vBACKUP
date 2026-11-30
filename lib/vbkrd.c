@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRD"
-#define	__IDENT__	"X01-23"
-#define	__REV__		"1.23.0"
+#define	__IDENT__	"X.01-26ECO05"
+#define	__REV__		"1.26.5"
 
 /*
 **++
@@ -31,6 +31,50 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		A SOLID or a DATAZ the decoder had no memory for (LZMA, STS$K_FATAL) is
+**		no memory - VBK$RD_NEXT STS$K_FATAL with ERR ENOMEM - not a bad record:
+**		S_VBK$SOLOPEN, S_VBK$SOLCUT (its buffer too, was STS$K_ERROR), and in
+**		batch mode S_VBK$BJOB (its buffer too) for the slot, said when the slot
+**		is handed out.  Before, the SOLID was BADREC and its files lost, a
+**		DATAZ of the batch was decompressed again by its reader (TheWorks todo
+**		of 29-NOV-2026).
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		No memory while a saveset is opened is STS$K_FATAL with ERR ENOMEM on
+**		every path: VBK$RD_OPEN for the SUMMARY (was STS$K_WARN - "not a
+**		saveset") and the TRAILER (was none - "no trailer"); a stream for its
+**		TRAILER where it comes (S_VBK$LOADGRP, was the end of the stream;
+**		S_VBK$RAW passes it on from the middle of a record body too);
+**		VBK$RD_SETKEY for the TRAILER opened (was BADTAG) and the SUMMARY of
+**		the stream (was the short one kept); VBK$RD_ADDVOL for its block and
+**		the TRAILER (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		VBK$RD_CATCOUNT, VBK$CAT_COUNT: the entries of a catalog read set
+**		against NENTRIES of the TRAILER.  No reader compared them before: a
+**		catalog short of entries under a whole TRAILER passed for the whole
+**		saveset (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		The standard input ("-") is the caller's: neither VBK$RD_OPEN nor
+**		VBK$RD_CLOSE closes it.  Before, a stream that failed the first header
+**		or the SUMMARY checks, or had no memory, closed it, one whose VHDR
+**		block was wrong left it open, and VBK$RD_CLOSE closed it (TheWorks todo
+**		of 29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$RD_OPEN that fails lets go what it has allocated - the table of
+**		the volumes, the SUMMARY, and with the volumes open the TRAILER and
+**		the descriptors (by VBK$RD_CLOSE): its callers do not close a context
+**		that did not open (LeakSanitizer, TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		Batch mode: a slot gets its buffer at its first record even when that
+**		record is empty - memcpy() was given its null buffer (UBSan), and the
+**		record was handed out with no body, unlike one at a time (TheWorks
+**		48-103).
 **
 **	X01-23		 7-OCT-2026	RRL
 **		VBK$RD_NEXT in two layers: S_VBK$RAW reads a record as it lies there,
@@ -299,25 +343,35 @@ int		l_fd, l_isreg, l_status = STS$K_WARN;
 
 /*
 **  The last block of the last volume, checked already: a TRAILER is taken
-**  as it is, an ETRAILER kept whole until VBK$RD_SETKEY opens it
+**  as it is, an ETRAILER kept whole until VBK$RD_SETKEY opens it.
+**  STS$K_FATAL - no memory for it (ERR is ENOMEM): the saveset must not
+**  pass for one without a TRAILER.
 */
-static	void	s_vbk$trailer	(
+static	int	s_vbk$trailer	(
 		VBK$RCTX *	a_ctx,
 	const	uint8_t *	a_blk,
 	const	VBK$BHDR *	a_hdr
 			)
 {
-	if ( !a_ctx->crypt && (a_hdr->type == VBK$K_BT_TRAILER) && (a_ctx->trailer = malloc(a_hdr->paylen + 1)) )
+	if ( !a_ctx->crypt && (a_hdr->type == VBK$K_BT_TRAILER) )
 		{
+		if ( !(a_ctx->trailer = malloc(a_hdr->paylen + 1)) )
+			return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
 		memcpy(a_ctx->trailer, a_blk + VBK$K_HDRSZ, a_hdr->paylen);
 		a_ctx->trllen	= a_hdr->paylen;
 		a_ctx->trlblk	= a_hdr->blkno;
 		}
-	else if ( a_ctx->crypt && (a_hdr->type == VBK$K_BT_ETRAILER) && (a_ctx->trlraw = malloc(a_ctx->bsize)) )
+	else if ( a_ctx->crypt && (a_hdr->type == VBK$K_BT_ETRAILER) )
 		{
+		if ( !(a_ctx->trlraw = malloc(a_ctx->bsize)) )
+			return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
 		memcpy(a_ctx->trlraw, a_blk, a_ctx->bsize);
 		a_ctx->trlblk	= a_hdr->blkno;
 		}
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -340,6 +394,43 @@ VBK$RVOL *	l_vol = &a_ctx->vols [a_volno - 1];
 
 
 /*
+**  A descriptor of the saveset done with: a file is closed, the standard
+**  input of a stream is the caller's and stays open
+*/
+static	void	s_vbk$fdclose	(
+		VBK$RCTX *	a_ctx,
+		int		a_fd
+			)
+{
+	if ( !a_ctx->isstream && (a_fd >= 0) )
+		vbk$os_close(a_fd);
+}
+
+
+/*
+**  VBK$RD_OPEN gives up before the volumes are open: what it has allocated
+**  so far goes - nothing is left for the caller to release.  The descriptor
+**  is the caller's business, closed or left as the path needs.
+*/
+static	int	s_vbk$openfail	(
+		VBK$RCTX *	a_ctx,
+		uint8_t *	a_blk,
+		int		a_status
+			)
+{
+	free(a_blk);
+	free(a_ctx->vols);
+	free(a_ctx->summary);
+
+	a_ctx->vols	= NULL;
+	a_ctx->summary	= NULL;
+	a_ctx->sumlen	= 0;
+
+	return	a_status;
+}
+
+
+/*
 **++
 **  FUNCTIONAL DESCRIPTION:
 **
@@ -355,12 +446,16 @@ VBK$RVOL *	l_vol = &a_ctx->vols [a_volno - 1];
 **
 **  IMPLICIT INPUTS/OUTPUTS:
 **	Allocates the buffers of the context; VBK$RD_CLOSE releases them.
+**	On a failure nothing is left allocated (VBK$RD_CLOSE is harmless
+**	then, and not needed).  The standard input of "-" is the caller's:
+**	it is read, never closed - neither on a failure nor by VBK$RD_CLOSE.
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- the saveset is open and positioned at its start;
 **	STS$K_WARN	- the file is not a saveset of version 1;
 **	STS$K_ERROR	- volume 1 cannot be read, <a_ctx->err> is the errno;
-**	STS$K_FATAL	- no memory.
+**	STS$K_FATAL	- no memory, <a_ctx->err> is ENOMEM: whatever step it
+**			  was short at (the SUMMARY, the TRAILER among them).
 **--
 */
 int	vbk$rd_open	(
@@ -408,9 +503,9 @@ int		l_fd, l_isreg = 0;
 		|| !(1 & vbk$bhdr_peek(l_hdr, &l_bhdr))
 		|| (l_bhdr.bsize < VBK$K_MINBSZ) || (l_bhdr.bsize > VBK$K_MAXBSZ) || (l_bhdr.bsize % VBK$K_BSZALIGN) )
 		{
-		vbk$os_close(l_fd);
+		s_vbk$fdclose(a_ctx, l_fd);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, NULL, STS$K_WARN);
 		}
 
 	a_ctx->bsize	= l_bhdr.bsize;
@@ -418,11 +513,10 @@ int		l_fd, l_isreg = 0;
 
 	if ( (!a_ctx->vols && !(a_ctx->vols = calloc(VBK$K_MAXVOL, sizeof(VBK$RVOL)))) || !(l_blk = malloc(a_ctx->bsize)) )
 		{
-		vbk$os_close(l_fd);
-		free(l_blk);
+		s_vbk$fdclose(a_ctx, l_fd);
 		a_ctx->err	= ENOMEM;
 
-		return	STS$K_FATAL;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_FATAL);
 		}
 
 	for ( uint32_t i = 0; i < VBK$K_MAXVOL; i++ )
@@ -439,17 +533,15 @@ int		l_fd, l_isreg = 0;
 		if ( !(1 & vbk$blk_check(l_blk, a_ctx->bsize, NULL, &l_bhdr)) || (l_bhdr.type != VBK$K_BT_VHDR) || (l_bhdr.volno != 1) )
 			{
 			a_ctx->vols [0].fd = -1;
-			free(l_blk);
 
-			return	STS$K_WARN;
+			return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 			}
 		}
 	else if ( !(1 & s_vbk$vhdr(a_ctx, l_fd, 1, l_blk, &l_bhdr)) )
 		{
-		vbk$os_close(l_fd);
-		free(l_blk);
+		s_vbk$fdclose(a_ctx, l_fd);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
 
 	memcpy(a_ctx->ssuuid, l_bhdr.ssuuid, VBK$K_UUIDSZ);
@@ -457,13 +549,20 @@ int		l_fd, l_isreg = 0;
 	/* The VHDR payload is a whole SUMMARY record */
 	l_reclen	= vbk$get32(l_blk + VBK$K_HDRSZ + 4);
 
-	if ( (vbk$get16(l_blk + VBK$K_HDRSZ) != VBK$K_RT_SUMMARY) || ((VBK$K_RECHDR + l_reclen) > l_bhdr.paylen)
-		|| !(a_ctx->summary = malloc(l_reclen + 1)) )
+	if ( (vbk$get16(l_blk + VBK$K_HDRSZ) != VBK$K_RT_SUMMARY) || ((VBK$K_RECHDR + l_reclen) > l_bhdr.paylen) )
 		{
-		vbk$os_close(l_fd);
-		free(l_blk);
+		s_vbk$fdclose(a_ctx, l_fd);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
+		}
+
+	/* A saveset all the same: no memory for its SUMMARY is not "not a saveset" */
+	if ( !(a_ctx->summary = malloc(l_reclen + 1)) )
+		{
+		s_vbk$fdclose(a_ctx, l_fd);
+		a_ctx->err	= ENOMEM;
+
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_FATAL);
 		}
 
 	memcpy(a_ctx->summary, l_blk + VBK$K_HDRSZ + VBK$K_RECHDR, l_reclen);
@@ -514,11 +613,10 @@ int		l_fd, l_isreg = 0;
 	if ( a_ctx->crypt && ((l_cipher != VBK$K_CIPHER_CC20HS) || (l_kdf != VBK$K_KDF_PBKDF2) || (a_ctx->kdfiter < VBK$K_KDFMIN)
 		|| (l_nsalt != VBK$K_SALTSZ) || (l_ncheck != VBK$K_KEYSZ)) )
 		{
-		vbk$os_close(l_fd);
-		free(l_blk);
+		s_vbk$fdclose(a_ctx, l_fd);
 		a_ctx->err	= ENOTSUP;
 
-		return	STS$K_ERROR;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_ERROR);
 		}
 	}
 
@@ -534,10 +632,9 @@ int		l_fd, l_isreg = 0;
 
 	if ( a_ctx->grpsz > VBK$K_MAXGRP )
 		{
-		vbk$os_close(l_fd);
-		free(l_blk);
+		s_vbk$fdclose(a_ctx, l_fd);
 
-		return	STS$K_WARN;
+		return	s_vbk$openfail(a_ctx, l_blk, STS$K_WARN);
 		}
 
 	/* A stream has no size: its end is where its TRAILER comes, or where it stops */
@@ -593,8 +690,15 @@ int		l_fd, l_isreg = 0;
 		{
 		s_vbk$pread(l_vol->fd, l_blk, a_ctx->bsize, (l_vol->nblk - 1) * a_ctx->bsize);
 
-		if ( 1 & vbk$blk_check(l_blk, a_ctx->bsize, a_ctx->ssuuid, &l_bhdr) )
-			s_vbk$trailer(a_ctx, l_blk, &l_bhdr);
+		/* The volumes are open: all of it goes, as by VBK$RD_CLOSE */
+		if ( (1 & vbk$blk_check(l_blk, a_ctx->bsize, a_ctx->ssuuid, &l_bhdr)) && !(1 & s_vbk$trailer(a_ctx, l_blk, &l_bhdr)) )
+			{
+			free(l_blk);
+			vbk$rd_close(a_ctx);
+			a_ctx->err	= ENOMEM;
+
+			return	STS$K_FATAL;
+			}
 		}
 	}
 
@@ -602,8 +706,10 @@ int		l_fd, l_isreg = 0;
 
 	a_ctx->recsz	= VBK$K_RECINI;
 
+	/* The volumes are open by now, the TRAILER may be in hand: all of it goes, as by VBK$RD_CLOSE */
 	if ( !(a_ctx->gbuf = vbk$os_balloc((size_t) (a_ctx->grpsz + a_ctx->parity) * a_ctx->bsize)) || !(a_ctx->rec = malloc(a_ctx->recsz)) )
 		{
+		vbk$rd_close(a_ctx);
 		a_ctx->err	= ENOMEM;
 
 		return	STS$K_FATAL;
@@ -631,7 +737,9 @@ int		l_fd, l_isreg = 0;
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- taken in;
-**	STS$K_ERROR	- it cannot be opened, or is not that volume.
+**	STS$K_ERROR	- it cannot be opened, or is not that volume;
+**	STS$K_FATAL	- no memory (ERR is ENOMEM): the volume, if open, is
+**			  taken in, but the saveset is to be given up.
 **--
 */
 int	vbk$rd_addvol	(
@@ -649,7 +757,7 @@ int		l_fd, l_isreg = 0;
 		return	STS$K_ERROR;
 
 	if ( !(l_blk = malloc(a_ctx->bsize)) )
-		return	STS$K_ERROR;
+		return	a_ctx->err = ENOMEM, STS$K_FATAL;
 
 	if ( 0 > (l_fd = vbk$os_open(a_spec)) )
 		{
@@ -680,8 +788,12 @@ int		l_fd, l_isreg = 0;
 		{
 		s_vbk$pread(l_fd, l_blk, a_ctx->bsize, (a_ctx->vols [a_volno - 1].nblk - 1) * a_ctx->bsize);
 
-		if ( 1 & vbk$blk_check(l_blk, a_ctx->bsize, a_ctx->ssuuid, &l_bhdr) )
-			s_vbk$trailer(a_ctx, l_blk, &l_bhdr);
+		if ( (1 & vbk$blk_check(l_blk, a_ctx->bsize, a_ctx->ssuuid, &l_bhdr)) && !(1 & s_vbk$trailer(a_ctx, l_blk, &l_bhdr)) )
+			{
+			free(l_blk);
+
+			return	STS$K_FATAL;
+			}
 		}
 
 	free(l_blk);
@@ -693,6 +805,8 @@ int		l_fd, l_isreg = 0;
 /*
 **  The ETRAILER kept by S_VBK$TRAILER, opened with the keys; its TAG
 **  failing is said (BADTAG) and the saveset goes on without a catalog
+**  (STS$K_ERROR).  STS$K_FATAL - no memory for it (ERR is ENOMEM), not
+**  said: not a bad TAG.
 */
 static	int	s_vbk$opentrl	(
 		VBK$RCTX *	a_ctx
@@ -701,9 +815,11 @@ static	int	s_vbk$opentrl	(
 VBK$BHDR	l_bhdr;
 
 	if ( (1 & vbk$blk_check(a_ctx->trlraw, a_ctx->bsize, a_ctx->ssuuid, &l_bhdr))
-		&& (1 & vbk$crp_open(&a_ctx->keys, &l_bhdr, a_ctx->trlraw + VBK$K_HDRSZ, a_ctx->psize))
-		&& (a_ctx->trailer = malloc(l_bhdr.paylen + 1)) )
+		&& (1 & vbk$crp_open(&a_ctx->keys, &l_bhdr, a_ctx->trlraw + VBK$K_HDRSZ, a_ctx->psize)) )
 		{
+		if ( !(a_ctx->trailer = malloc(l_bhdr.paylen + 1)) )
+			return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
 		memcpy(a_ctx->trailer, a_ctx->trlraw + VBK$K_HDRSZ, l_bhdr.paylen);
 		a_ctx->trllen	= l_bhdr.paylen;
 
@@ -713,6 +829,39 @@ VBK$BHDR	l_bhdr;
 	s_vbk$event(a_ctx, VBK$K_EV_BADTAG, a_ctx->nvols, a_ctx->trlblk);
 
 	return	STS$K_ERROR;
+}
+
+
+/*
+**  VBK$RD_SETKEY: the first record, the complete SUMMARY of the stream, put
+**  in place of the short one of the VHDR when it is read whole.  STS$K_FATAL
+**  - no memory for it, or for the reading (ERR is ENOMEM).
+*/
+static	int	s_vbk$keysum	(
+		VBK$RCTX *	a_ctx
+			)
+{
+const uint8_t *	l_body;
+uint32_t	l_len;
+uint16_t	l_type;
+uint8_t *	l_sum;
+int		l_status;
+
+	if ( STS$K_FATAL == (l_status = vbk$rd_next(a_ctx, &l_type, &l_body, &l_len, NULL)) )
+		return	STS$K_FATAL;
+
+	if ( (l_status != STS$K_SUCCESS) || (l_type != VBK$K_RT_SUMMARY) || a_ctx->resync )
+		return	STS$K_SUCCESS;
+
+	if ( !(l_sum = malloc(l_len + 1)) )
+		return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
+	memcpy(l_sum, l_body, l_len);
+	free(a_ctx->summary);
+	a_ctx->summary	= l_sum;
+	a_ctx->sumlen	= l_len;
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -736,7 +885,10 @@ VBK$BHDR	l_bhdr;
 **	STS$K_SUCCESS	- the passphrase is right; the saveset is at its start;
 **	STS$K_ERROR	- it is not;
 **	STS$K_WARN	- it is right, but the TRAILER fails its TAG: the
-**			  saveset is read in sequential mode only.
+**			  saveset is read in sequential mode only;
+**	STS$K_FATAL	- it is right, but there is no memory for the TRAILER
+**			  or the SUMMARY of the stream (ERR is ENOMEM): the
+**			  saveset is to be given up.
 **--
 */
 int	vbk$rd_setkey	(
@@ -764,8 +916,13 @@ int		l_status = STS$K_SUCCESS;
 	a_ctx->haskey	= 1;
 	vbk$crp_wipe(&l_keys, sizeof(l_keys));
 
-	if ( a_ctx->trlraw && !a_ctx->trailer && !(1 & s_vbk$opentrl(a_ctx)) )
+	if ( a_ctx->trlraw && !a_ctx->trailer && !(1 & (l_status = s_vbk$opentrl(a_ctx))) )
+		{
+		if ( l_status == STS$K_FATAL )
+			return	STS$K_FATAL;
+
 		l_status = STS$K_WARN;
+		}
 
 	/*
 	**  The first record of the stream is the complete SUMMARY.  It is read
@@ -779,19 +936,8 @@ int		l_status = STS$K_SUCCESS;
 		**  reported now, once, and the reader is put back to the start of
 		**  that group, which it still holds - decrypted.
 		*/
-		const uint8_t *	l_body;
-		uint32_t	l_len;
-		uint16_t	l_type;
-		uint8_t *	l_sum;
-
-		if ( (STS$K_SUCCESS == vbk$rd_next(a_ctx, &l_type, &l_body, &l_len, NULL)) && (l_type == VBK$K_RT_SUMMARY)
-			&& !a_ctx->resync && (l_sum = malloc(l_len + 1)) )
-			{
-			memcpy(l_sum, l_body, l_len);
-			free(a_ctx->summary);
-			a_ctx->summary	= l_sum;
-			a_ctx->sumlen	= l_len;
-			}
+		if ( STS$K_FATAL == s_vbk$keysum(a_ctx) )
+			return	STS$K_FATAL;
 
 		vbk$rd_rewind(a_ctx);
 
@@ -801,21 +947,11 @@ int		l_status = STS$K_SUCCESS;
 	{
 	void		(*l_evcb) (void *, int, uint32_t, uint64_t) = a_ctx->evcb;
 	uint64_t	l_nrep = a_ctx->nrepaired, l_nlost = a_ctx->nlost;
-	const uint8_t *	l_body;
-	uint32_t	l_len;
-	uint16_t	l_type;
-	uint8_t *	l_sum;
 
 	a_ctx->evcb	= NULL;
 
-	if ( (STS$K_SUCCESS == vbk$rd_next(a_ctx, &l_type, &l_body, &l_len, NULL)) && (l_type == VBK$K_RT_SUMMARY)
-		&& !a_ctx->resync && (l_sum = malloc(l_len + 1)) )
-		{
-		memcpy(l_sum, l_body, l_len);
-		free(a_ctx->summary);
-		a_ctx->summary	= l_sum;
-		a_ctx->sumlen	= l_len;
-		}
+	if ( STS$K_FATAL == s_vbk$keysum(a_ctx) )
+		return	a_ctx->evcb = l_evcb, STS$K_FATAL;
 
 	a_ctx->evcb	= l_evcb;
 	a_ctx->nrepaired = l_nrep;
@@ -833,9 +969,9 @@ void	vbk$rd_close	(
 		VBK$RCTX *	a_ctx
 			)
 {
-	/* A stream: all its volumes are the one descriptor */
-	if ( a_ctx->vols )
-		for ( uint32_t i = 0; i < (a_ctx->isstream ? 1 : a_ctx->nvols); i++ )
+	/* A stream: all its volumes are the one descriptor, the standard input - the caller's, left open */
+	if ( a_ctx->vols && !a_ctx->isstream )
+		for ( uint32_t i = 0; i < a_ctx->nvols; i++ )
 			if ( a_ctx->vols [i].fd >= 0 )
 				vbk$os_close(a_ctx->vols [i].fd);
 
@@ -1298,11 +1434,13 @@ uint8_t *	l_blk;
 				&& ((l_th.type == VBK$K_BT_TRAILER) || (l_th.type == VBK$K_BT_ETRAILER))
 				&& (l_th.blkno == (l_vol->firstblk + a_ctx->curpos + l_i)) )
 				{
-				s_vbk$trailer(a_ctx, l_b, &l_th);
+				/* No memory for it: not a stream cut short - the reading stops there */
+				if ( !(1 & s_vbk$trailer(a_ctx, l_b, &l_th)) )
+					return	STS$K_FATAL;
 
 				/* Encrypted, and the keys at hand: the TRAILER is opened now, there is no going back to it */
-				if ( a_ctx->trlraw && a_ctx->haskey && !a_ctx->trailer )
-					s_vbk$opentrl(a_ctx);
+				if ( a_ctx->trlraw && a_ctx->haskey && !a_ctx->trailer && (STS$K_FATAL == s_vbk$opentrl(a_ctx)) )
+					return	STS$K_FATAL;
 
 				l_vol->nblk = a_ctx->curpos + l_i + 1;
 				break;
@@ -1547,7 +1685,8 @@ int		l_status;
 /*
 **  A SOLID record (format.md 6.12) opened: its records decompressed into
 **  SOL, to be returned one by one.  STS$K_ERROR - it does not open: an
-**  unknown codec, a length out of bounds, a stream that is not right.
+**  unknown codec, a length out of bounds, a stream that is not right;
+**  STS$K_FATAL - no memory, for its buffer or the decoder (ERR ENOMEM).
 */
 static	int	s_vbk$solopen	(
 		VBK$RCTX *	a_ctx,
@@ -1556,6 +1695,7 @@ static	int	s_vbk$solopen	(
 			)
 {
 uint32_t	l_raw;
+int		l_status;
 
 	a_ctx->sollen = a_ctx->solpos = 0;
 
@@ -1578,7 +1718,10 @@ uint32_t	l_raw;
 
 	a_ctx->sol	= a_ctx->solbuf;
 
-	if ( STS$K_SUCCESS != vbk$data_unpack(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_len - VBK$K_SOLIDHDR, a_ctx->sol, l_raw) )
+	if ( STS$K_FATAL == (l_status = vbk$data_unpack(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_len - VBK$K_SOLIDHDR, a_ctx->sol, l_raw)) )
+		return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
+	if ( l_status != STS$K_SUCCESS )
 		return	STS$K_ERROR;
 
 	a_ctx->sollen	= l_raw;
@@ -1590,7 +1733,8 @@ uint32_t	l_raw;
 /*
 **  A SOLID of which only <a_got> octets of the body are there, a gap after
 **  them: the beginning of its stream decompressed, as far as it is right.
-**  STS$K_ERROR - nothing to be had of it.
+**  STS$K_ERROR - nothing to be had of it; STS$K_FATAL - no memory, for its
+**  buffer or the decoder (ERR ENOMEM).
 */
 static	int	s_vbk$solcut	(
 		VBK$RCTX *	a_ctx,
@@ -1613,7 +1757,7 @@ uint32_t	l_raw, l_good = 0;
 		uint8_t *	l_p;
 
 		if ( !(l_p = realloc(a_ctx->solbuf, l_raw)) )
-			return	STS$K_ERROR;
+			return	a_ctx->err = ENOMEM, STS$K_FATAL;
 
 		a_ctx->solbuf	= l_p;
 		a_ctx->solsz	= l_raw;
@@ -1621,7 +1765,8 @@ uint32_t	l_raw, l_good = 0;
 
 	a_ctx->sol	= a_ctx->solbuf;
 
-	vbk$data_salvage(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_got - VBK$K_SOLIDHDR, a_ctx->sol, l_raw, &l_good);
+	if ( STS$K_FATAL == vbk$data_salvage(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_got - VBK$K_SOLIDHDR, a_ctx->sol, l_raw, &l_good) )
+		return	a_ctx->err = ENOMEM, STS$K_FATAL;
 
 	if ( l_good < VBK$K_RECHDR )
 		return	STS$K_ERROR;
@@ -1770,6 +1915,10 @@ int		l_status;
 			a_ctx->payoff	+= l_n;
 			}
 
+		/* No memory on the way (a pipe's TRAILER in the next group): not a record cut short */
+		if ( l_status == STS$K_FATAL )
+			return	STS$K_FATAL;
+
 		a_r->type = l_type;
 		a_r->len  = l_len;
 		a_r->got  = l_got;
@@ -1815,7 +1964,7 @@ typedef struct vbk_bslot_t
 	uint8_t *	dec;			/* ... decompressed: a DATA body, the records of a SOLID */
 	size_t		rawsz, decsz;
 	uint32_t	declen;
-	int		decst;			/* STS$K_SUCCESS - DEC holds it			*/
+	int		decst;			/* STS$K_SUCCESS - DEC holds it; STS$K_FATAL - no memory for it */
 } VBK$BSLOT;
 
 #define	VBK$K_BATCHMAX	64			/* Records read ahead at most			*/
@@ -1841,7 +1990,8 @@ VBK$BSLOT *	l_b = (VBK$BSLOT *) a_ctx->bslot;
 
 /*
 **  One job of the pool: a slot decompressed - a SOLID whole, or as far as
-**  it goes when cut; a DATAZ into the DATA record it stands for
+**  it goes when cut; a DATAZ into the DATA record it stands for.  No memory
+**  for it, its buffer or the decoder: DECST STS$K_FATAL
 */
 static	void	s_vbk$bjob	(
 		void *		a_arg,
@@ -1851,6 +2001,7 @@ static	void	s_vbk$bjob	(
 VBK$RCTX *	l_ctx = (VBK$RCTX *) a_arg;
 VBK$BSLOT *	l_s = &((VBK$BSLOT *) l_ctx->bslot) [l_ctx->bmap [a_i]];
 uint32_t	l_raw, l_good = 0, l_need;
+int		l_status;
 
 	l_s->decst = STS$K_ERROR;
 
@@ -1875,7 +2026,10 @@ uint32_t	l_raw, l_good = 0, l_need;
 		uint8_t *	l_p;
 
 		if ( !(l_p = realloc(l_s->dec, l_need)) )
+			{
+			l_s->decst = STS$K_FATAL;
 			return;
+			}
 
 		l_s->dec   = l_p;
 		l_s->decsz = l_need;
@@ -1885,19 +2039,23 @@ uint32_t	l_raw, l_good = 0, l_need;
 		{
 		if ( l_s->r.cut )
 			{
-			vbk$data_salvage(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.got - VBK$K_SOLIDHDR, l_s->dec, l_raw, &l_good);
-
-			if ( l_good >= VBK$K_RECHDR )
+			if ( STS$K_FATAL == (l_status = vbk$data_salvage(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.got - VBK$K_SOLIDHDR, l_s->dec, l_raw, &l_good)) )
+				l_s->decst = STS$K_FATAL;
+			else if ( l_good >= VBK$K_RECHDR )
 				l_s->declen = l_good, l_s->decst = STS$K_SUCCESS;
 			}
-		else if ( STS$K_SUCCESS == vbk$data_unpack(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.len - VBK$K_SOLIDHDR, l_s->dec, l_raw) )
+		else if ( STS$K_SUCCESS == (l_status = vbk$data_unpack(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.len - VBK$K_SOLIDHDR, l_s->dec, l_raw)) )
 			l_s->declen = l_raw, l_s->decst = STS$K_SUCCESS;
+		else if ( l_status == STS$K_FATAL )
+			l_s->decst = STS$K_FATAL;
 
 		return;
 		}
 
 	/* DATAZ: fileno, codec, offset, rawlen - into fileno, 0, offset and the octets */
-	if ( STS$K_SUCCESS == vbk$data_unpack(vbk$get32(l_s->raw + 4), l_s->raw + VBK$K_DATAZHDR, l_s->r.len - VBK$K_DATAZHDR, l_s->dec + VBK$K_DATAHDR, l_raw) )
+	if ( STS$K_FATAL == (l_status = vbk$data_unpack(vbk$get32(l_s->raw + 4), l_s->raw + VBK$K_DATAZHDR, l_s->r.len - VBK$K_DATAZHDR, l_s->dec + VBK$K_DATAHDR, l_raw)) )
+		l_s->decst = STS$K_FATAL;
+	else if ( l_status == STS$K_SUCCESS )
 		{
 		memcpy(l_s->dec, l_s->raw, 4);
 		vbk$put32(l_s->dec + 4, 0);
@@ -1946,7 +2104,8 @@ int		l_status;
 		a_rs	= 0;
 		l_have	= l_r.cut ? l_r.got : l_r.len;
 
-		if ( l_have > l_s->rawsz )
+		/* An empty record too gets a buffer: its body is never a null pointer, as one at a time */
+		if ( (l_have > l_s->rawsz) || !l_s->raw )
 			{
 			uint8_t *	l_p;
 
@@ -2106,6 +2265,11 @@ int		l_status, l_resync = a_ctx->pendrs, l_dec = 0;
 			l_r	= l_s->r;
 			l_r.resync |= l_resync;
 			l_body	= l_s->raw;
+
+			/* No memory to decompress it: not a bad record - the reading stops */
+			if ( l_s->decst == STS$K_FATAL )
+				return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
 			l_dec	= (l_s->decst == STS$K_SUCCESS);
 
 			if ( l_dec && (l_r.type == VBK$K_RT_DATAZ) )
@@ -2143,11 +2307,10 @@ int		l_status, l_resync = a_ctx->pendrs, l_dec = 0;
 			/* Version 3: a SOLID is opened here, whole or as far as it is there */
 			if ( (l_r.type == VBK$K_RT_SOLID) && (a_ctx->version == VBK$K_VERSION3) )
 				{
-				if ( l_r.cut )
-					l_dec = (STS$K_SUCCESS == s_vbk$solcut(a_ctx, l_r.got, &l_r.loc));
-				else if ( STS$K_FATAL == (l_status = s_vbk$solopen(a_ctx, l_r.len, &l_r.loc)) )
+				if ( STS$K_FATAL == (l_status = l_r.cut ? s_vbk$solcut(a_ctx, l_r.got, &l_r.loc) : s_vbk$solopen(a_ctx, l_r.len, &l_r.loc)) )
 					return	STS$K_FATAL;
-				else	l_dec = (l_status == STS$K_SUCCESS);
+
+				l_dec = (l_status == STS$K_SUCCESS);
 				}
 			}
 
@@ -2305,4 +2468,87 @@ int		l_status;
 	a_ctx->pendrs	= 1;
 
 	return	STS$K_WARN;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The entries of one CATALOG record body: those whose length fits
+**	in the body (a u32 length, then the TLV items of the entry).
+**
+**  FORMAL PARAMETERS:
+**
+**	a_body		The body of the record
+**	a_len		Its length
+**
+**  RETURN VALUE:
+**	The count; an entry that runs past the body ends it, uncounted.
+**--
+*/
+uint32_t	vbk$cat_count	(
+	const	uint8_t *	a_body,
+		uint32_t	a_len
+			)
+{
+uint32_t	l_n = 0;
+
+	for ( uint32_t l_off = 0; (l_off + 4) <= a_len; l_n++ )
+		{
+		uint32_t	l_elen = vbk$get32(a_body + l_off);
+
+		if ( l_elen > (a_len - l_off - 4) )
+			break;
+
+		l_off	+= 4 + l_elen;
+		}
+
+	return	l_n;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Set the count of the entries a reader found in the catalog against
+**	NENTRIES of the TRAILER.  A saveset without a TRAILER, or one whose
+**	TRAILER has no NENTRIES, has nothing to set it against.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ctx		The context: its TRAILER
+**	a_count		The entries the reader found
+**	a_nentries	Receives NENTRIES (0 - none said)
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- the same, or nothing to set it against;
+**	STS$K_ERROR	- not the same: the catalog is damaged or short.
+**--
+*/
+int	vbk$rd_catcount	(
+	const	VBK$RCTX *	a_ctx,
+		uint64_t	a_count,
+		uint64_t *	a_nentries
+			)
+{
+const uint8_t *	l_val;
+uint32_t	l_pos = 0, l_vlen;
+uint16_t	l_tag;
+
+	*a_nentries = 0;
+
+	if ( !a_ctx->trailer )
+		return	STS$K_SUCCESS;
+
+	while ( 1 & vbk$tlv_next(a_ctx->trailer, a_ctx->trllen, &l_pos, &l_tag, &l_vlen, &l_val) )
+		if ( l_tag == VBK$K_TAG_NENTRIES )
+			{
+			*a_nentries = vbk$tlv_getu(l_vlen, l_val);
+
+			return	(*a_nentries == a_count) ? STS$K_SUCCESS : STS$K_ERROR;
+			}
+
+	return	STS$K_SUCCESS;
 }

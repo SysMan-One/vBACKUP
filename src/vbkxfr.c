@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKXFR"
-#define	__IDENT__	"X01-11"
-#define	__REV__		"1.11.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -32,6 +32,12 @@
 **  CREATION DATE:  5-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		OPENIN, NOTSAVESET, MISSVOL, READERR and NOTRAILER of the input name
+**		a pipe as the other messages do: "(standard input)", or node::file
+**		(VBK$SPECNAME); before, "-" in all but NOTRAILER (TheWorks todos of
+**		29-NOV-2026).
 **
 **	X01-11		 5-OCT-2026	RRL
 **		Initial version.
@@ -90,7 +96,7 @@ ssize_t	l_rc;
 			if ( errno == EINTR )
 				continue;
 
-			$VBKMSG(VBACKUP$_READERR, a_x->in, errno, strerror(errno));
+			$VBKMSG(VBACKUP$_READERR, VBK$SPECNAME(a_x->in), errno, strerror(errno));
 
 			return	-1;
 			}
@@ -256,7 +262,7 @@ int		l_status = STS$K_SUCCESS, l_stream = !strcmp(l_x.in, "-");
 	l_x.infd = l_stream ? STDIN_FILENO : open(l_x.in, O_RDONLY | O_CLOEXEC);
 
 	if ( l_x.infd < 0 )
-		return	$VBKMSG(VBACKUP$_OPENIN, l_x.in, errno, strerror(errno));
+		return	$VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_x.in), errno, strerror(errno));
 
 	/* The block size and the saveset are those of the first VHDR; nothing else is trusted before its checksum */
 	while ( l_got < sizeof(l_hdr) )
@@ -278,7 +284,7 @@ int		l_status = STS$K_SUCCESS, l_stream = !strcmp(l_x.in, "-");
 		if ( !l_stream )
 			close(l_x.infd);
 
-		return	$VBKMSG(VBACKUP$_NOTSAVESET, l_x.in);
+		return	$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_x.in));
 		}
 
 	l_x.bsize = l_h.bsize;
@@ -305,7 +311,7 @@ int		l_status = STS$K_SUCCESS, l_stream = !strcmp(l_x.in, "-");
 
 		free(l_x.blk);
 
-		return	$VBKMSG(VBACKUP$_NOTSAVESET, l_x.in);
+		return	$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_x.in));
 		}
 
 	memcpy(l_x.ssuuid, l_h.ssuuid, VBK$K_UUIDSZ);
@@ -332,7 +338,7 @@ int		l_status = STS$K_SUCCESS, l_stream = !strcmp(l_x.in, "-");
 				}
 
 			for ( uint32_t l_m = l_v - l_miss; l_miss && (l_m < l_v); l_m++ )
-				$VBKMSG(VBACKUP$_MISSVOL, l_m, l_x.in);
+				$VBKMSG(VBACKUP$_MISSVOL, l_m, VBK$SPECNAME(l_x.in));
 
 			l_miss	 = 0;
 			l_status = s_vbk$xvolume(&l_x);
@@ -344,7 +350,7 @@ int		l_status = STS$K_SUCCESS, l_stream = !strcmp(l_x.in, "-");
 		l_status = STS$K_ERROR;
 
 	if ( (1 & l_status) && !l_x.trailer )
-		$VBKMSG(VBACKUP$_NOTRAILER, l_stream ? "(standard input)" : l_x.in);
+		$VBKMSG(VBACKUP$_NOTRAILER, VBK$SPECNAME(l_x.in));
 
 	$VBKMSG(VBACKUP$_XFRSUMM, l_x.nblocks, strcmp(l_x.out, "-") ? l_x.nvols : l_x.outvol, l_x.nbad);
 

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKKEY"
-#define	__IDENT__	"X01-22"
-#define	__REV__		"1.22.0"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -32,6 +32,25 @@
 **  CREATION DATE:  5-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		VBK$KEY_UNLOCK: no memory for the TRAILER or the SUMMARY of the saveset
+**		opened with the passphrase (VBK$RD_SETKEY) is NOMEM, STS$K_FATAL; before,
+**		BADTAG or the short SUMMARY kept, and the saveset read on (TheWorks todo
+**		of 29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$KEY_UNLOCK: the prompt, NOKEY and WRONGKEY name a pipe as the
+**		other messages do: "(standard input)", or node::file (VBK$SPECNAME);
+**		before, "-" (TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBACKUP_KDFITER parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1),
+**		not by strtoul(): decimal, 0 to 4294967295, the whole value.  A junk
+**		value is logged with its column (it was read as its leading number,
+**		"-5" on a 32-bit target as 4294967291 iterations); the default
+**		stands.  A value below the least a reader takes is still ignored
+**		without a word, as the manual says.
 **
 **	X01-22		 6-OCT-2026	RRL
 **		An ETRAILER that fails its TAG: the saveset is read without its catalog,
@@ -69,6 +88,7 @@
 #include	"vbkdef.h"
 #include	"vbkrd.h"
 #include	"vbkcrp.h"
+#include	"vbkscn.h"
 
 static	char		s_pass [VBK$K_PASSMAX + 2];	/* The passphrase of this command	*/
 static	size_t		s_plen;
@@ -394,9 +414,9 @@ int		l_fd, l_n, l_m;
 uint32_t	vbk$key_iter	(void)
 {
 const char *	l_env = getenv("VBACKUP_KDFITER");
-unsigned long	l_n;
+int64_t		l_n;
 
-	if ( l_env && *l_env && ((l_n = strtoul(l_env, NULL, 10)) >= VBK$K_KDFMIN) && (l_n <= 0xFFFFFFFFUL) )
+	if ( (1 & vbk$scn_env("VBACKUP_KDFITER", l_env, 0, UINT32_MAX, &l_n)) && (l_n >= VBK$K_KDFMIN) )
 		return	(uint32_t) l_n;
 
 	return	VBK$K_KDFITER;
@@ -413,7 +433,8 @@ unsigned long	l_n;
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- it can be read;
 **	STS$K_WARN	- it can, sequentially only: its TRAILER fails;
-**	STS$K_ERROR	- it cannot, reported.
+**	STS$K_ERROR	- it cannot, reported;
+**	STS$K_FATAL	- no memory, reported (NOMEM).
 **--
 */
 int	vbk$key_unlock	(
@@ -422,14 +443,15 @@ int	vbk$key_unlock	(
 	const	char *		a_spec
 			)
 {
-const char *	l_pass;
+const char *	l_pass, *l_name = VBK$SPECNAME(a_spec);
 size_t		l_plen;
 int		l_status;
 
 	if ( !a_rctx->crypt )
 		return	STS$K_SUCCESS;
 
-	if ( !(1 & vbk$key_get(a_opts, a_spec, 0, &l_pass, &l_plen)) )
+	/* A pipe is named as the other messages name it: "(standard input)", node::file */
+	if ( !(1 & vbk$key_get(a_opts, l_name, 0, &l_pass, &l_plen)) )
 		return	STS$K_ERROR;
 
 	if ( STS$K_ERROR == (l_status = vbk$rd_setkey(a_rctx, l_pass, l_plen)) )
@@ -437,7 +459,15 @@ int		l_status;
 		/* Not kept: the next saveset of the command may be asked for again */
 		vbk$key_wipe();
 
-		return	$VBKMSG(VBACKUP$_WRONGKEY, a_spec);
+		return	$VBKMSG(VBACKUP$_WRONGKEY, l_name);
+		}
+
+	/* The passphrase is right, but no memory for what it opens: the saveset is not to be read without it */
+	if ( l_status == STS$K_FATAL )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+		return	STS$K_FATAL;
 		}
 
 	/* The passphrase is right, the ETRAILER is not (BLKFORGED said it): read as a saveset without a catalog */

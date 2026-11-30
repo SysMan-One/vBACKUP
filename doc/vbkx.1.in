@@ -12,6 +12,8 @@
 .\"
 .\"	MODIFICATION HISTORY:
 .\"
+.\"		29-NOV-2026	RRL	X-14 : l: a catalog short of entries (TheWorks todo of 29-NOV-2026).
+.\"
 .\"		 5-OCT-2026	RRL	X-13 : The savesets of OpenVMS BACKUP.
 .\"
 .\"		 5-OCT-2026	RRL	X-06 : -k keyfile, -n: encrypted savesets.
@@ -54,7 +56,9 @@ reads savesets made by
 on a machine where VBACKUP is not installed.  It is linked statically.
 .TP
 .B l
-List the files, one line each: time, size, type and mode, name.
+List the files, one line each: time, size, type and mode, name.  From
+the catalog; from the whole record stream when there is none, or when it
+holds fewer entries than its trailer counts (said; the exit status is 1).
 .TP
 .B x
 Extract all files, or the names given; a directory name takes what is

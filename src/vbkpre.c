@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPRE"
-#define	__IDENT__	"X01-04"
-#define	__REV__		"1.4.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -51,6 +51,23 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		A file passed by the walk while a worker reads it (VBK$PRE_TAKE of a
+**		later file) stays BUSY, marked PASSED, until the worker is through
+**		with it: it was made GONE at once, so VBK$PRE_POP, which waits for
+**		the BUSY files only, freed the group under the worker, and the
+**		worker then read the freed item (a heap-use-after-free under ASan),
+**		and wrote it when the memory had been taken again (test PRESTRESS,
+**		TheWorks 48-102).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBACKUP_PREFETCH parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1), not
+**		by strtol(): a signed decimal and nothing else, -2147483648 to
+**		2147483647.  A value out of that range (99999999999 was clamped to the
+**		most threads) and a junk value ("abc", "4x", " 4", "+4", read as
+**		its leading number or as 0) - 0 turned the read-ahead off; now it is logged with its
+**		column and the default stands.
+**
 **	X01-04		 4-OCT-2026	RRL
 **		The read of a head bounded by the buffer, and kept out of line,
 **		for the eyes of a fortified glibc (Ubuntu gcc 13, a false
@@ -72,6 +89,7 @@
 #include	<sys/uio.h>
 
 #include	"vbkdef.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_PREDEF	8			/* Workers by default				*/
 #define	VBK$K_PREMAXTHR	64			/* ... at most					*/
@@ -81,7 +99,7 @@
 
 enum	{					/* The state of a file				*/
 	VBK$K_PS_QUEUED = 0,			/* Nobody has touched it			*/
-	VBK$K_PS_BUSY,				/* A worker reads it				*/
+	VBK$K_PS_BUSY,				/* A worker reads it, its group must stay	*/
 	VBK$K_PS_DONE,				/* Read, the verdict is there			*/
 	VBK$K_PS_GONE				/* Taken by the save, or passed by the walk	*/
 	};
@@ -91,6 +109,7 @@ typedef struct vbk_pitem_t
 	char *		path;
 	uint32_t	bytes;			/* Read ahead					*/
 	uint8_t		state;			/* VBK$K_PS_*					*/
+	uint8_t		passed;			/* BUSY, and passed: GONE when the worker is through */
 	int8_t		cold;			/* -1 - not known				*/
 } VBK$PITEM;
 
@@ -287,8 +306,11 @@ int		l_cold;
 		pthread_mutex_lock(&l_pre->mtx);
 
 		/* Passed by the walk while it was read: of no use, no room taken */
-		if ( l_it->state == VBK$K_PS_GONE )
+		if ( l_it->passed )
+			{
+			l_it->state	= VBK$K_PS_GONE;
 			l_pre->ahead--;
+			}
 		else	{
 			l_it->state	= VBK$K_PS_DONE;
 			l_it->cold	= (int8_t) l_cold;
@@ -308,13 +330,22 @@ int		l_cold;
 
 /*
 **  A file no longer wanted: what it held ahead is given back.  A BUSY one
-**  is marked, its worker gives the room back when it is through.
+**  is only marked, and stays BUSY: its worker still reads the item (and
+**  the group must not be freed under it - VBK$PRE_POP waits for it), and
+**  makes it GONE and gives the room back when it is through.
 */
 static	void	s_vbk$pass	(
 		VBK$PRE *	a_pre,
 		VBK$PITEM *	a_it
 			)
 {
+	if ( a_it->state == VBK$K_PS_BUSY )
+		{
+		a_it->passed	= 1;
+
+		return;
+		}
+
 	if ( a_it->state == VBK$K_PS_DONE )
 		{
 		a_pre->ahead--;
@@ -348,11 +379,12 @@ void	vbk$pre_start	(
 VBK$PRE *	l_pre;
 const char *	l_env = getenv("VBACKUP_PREFETCH");
 long		l_n = VBK$K_PREDEF;
+int64_t		l_v;
 
 	a_opts->pre	= NULL;
 
-	if ( l_env && *l_env )
-		l_n	= strtol(l_env, NULL, 10);
+	if ( 1 & vbk$scn_env("VBACKUP_PREFETCH", l_env, INT32_MIN, INT32_MAX, &l_v) )
+		l_n	= (long) l_v;
 
 	if ( l_n <= 0 )
 		return;

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKATR"
-#define	__IDENT__	"X01-18"
-#define	__REV__		"1.18.0"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -30,6 +30,42 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A save whose lookup of the name of an owner or a group by its id fails
+**		with an error - not "no such id", not ENOMEM (EIO of an LDAP, ERANGE
+**		past VBK$K_PWBUFMAX) - says it once for that id (NAMELOOKUP: UID or
+**		GID, errno) and saves the file by the numeric id only; before, the
+**		file was saved without its name, nothing said.  The cache of names
+**		keeps the error of a lookup, so that the id met again from the cache
+**		is known not looked up (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A restore whose lookup of an owner or a group by name fails with an
+**		error - not "no such name" (0 or ENOENT, no entry), not ENOMEM - says
+**		it once for that name (NAMELOOKUP: the name, errno) and keeps the
+**		numeric id saved, and that name is not asked again; before, an LDAP
+**		that answered EIO gave the numeric ids silently.  S_VBK$GETENT takes
+**		ENOENT for "no such entry", by name and by id (TheWorks todo of
+**		29-NOV-2026: small leftovers of 3c91f84).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The names of owners and groups are looked up with a buffer that grows
+**		on ERANGE (S_VBK$GETENT: from sysconf, doubled up to 16 MB; on a
+**		restore a name not looked up for want of memory is NOMEM).  Before,
+**		an entry larger than 4 KB - a group with many members - was saved
+**		without UNAME or GNAME, and on a restore its name was not mapped.  A
+**		name longer than the cache holds is none, not a name cut.
+**		VBK$ATR_UNAME and VBK$ATR_GNAME give the error of the lookup: the
+**		SUMMARY of a save does not lose its USER for want of memory
+**		(TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The name of an owner or a group that cannot be looked up for want of
+**		memory (getpwuid_r, getgrgid_r ENOMEM): VBK$ATR_GET returns
+**		STS$K_FATAL, and that lookup is not remembered.  Before, the id
+**		was remembered as one without a name, and every file of it was saved
+**		without UNAME or GNAME (TheWorks todo of 29-NOV-2026).
 **
 **	X01-18		 6-OCT-2026	RRL
 **		Windows: the attributes of NTFS (WINATTR) and the security descriptor
@@ -68,6 +104,8 @@
 #define	VBK$K_NAMCACHE	64			/* Owner and group names remembered		*/
 #define	VBK$K_XLIST	65536			/* Room for the list of xattr names		*/
 #define	VBK$K_XVALUE	65536			/* Largest xattr value (the VFS limit)		*/
+#define	VBK$K_PWBUF	4096			/* getpw*_r, getgr*_r: the first buffer, at least */
+#define	VBK$K_PWBUFMAX	(16 * 1024 * 1024)	/* ... grown on ERANGE up to this		*/
 
 /*
 **  The chattr flags that are put back: those a user sets with chattr and
@@ -81,56 +119,281 @@ typedef struct vbk_namc_t
 {
 	uint32_t	id;
 	int		valid;
+	int		err;			/* The error of the lookup remembered, 0 - none	*/
 	char		name [64];
 } VBK$NAMC;
 
 static	VBK$NAMC	s_ucache [VBK$K_NAMCACHE], s_gcache [VBK$K_NAMCACHE];
+static	VBK$HASH	s_lkwarned [2];		/* Names whose lookup failed, said: users, groups */
+static	VBK$HASH	s_idwarned [2];		/* Ids whose lookup failed on a save, said: UIDs, GIDs */
 static	char		s_link [VBACKUP$K_SZ_PATH];
 
 
 /*
-**  The name of a user id, remembered; NULL - the id has no name
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	A user or a group of the system database looked up with a buffer
+**	that grows: from what sysconf suggests (VBK$K_PWBUF at least), doubled
+**	while the lookup says ERANGE, up to VBK$K_PWBUFMAX.  A group with many
+**	members, a user with a long GECOS, does not fit 4 KB.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_kind		0 - a user by UID, 1 - a group by GID, 2 - a user by
+**			NAME, 3 - a group by NAME
+**	a_id		The UID or GID (kinds 0 and 1)
+**	a_name		The name (kinds 2 and 3)
+**	a_pw		Receives the user (kinds 0 and 2), else NULL
+**	a_gr		Receives the group (kinds 1 and 3), else NULL
+**	a_buf		Receives the buffer the strings of the entry are in -
+**			the caller's to free, NULL - none
+**	a_found		Receives 1 - found, 0 - there is none
+**
+**  RETURN VALUE:
+**	0, or the error of the lookup: ENOMEM - the buffer cannot be had,
+**	ERANGE - the entry does not fit even VBK$K_PWBUFMAX; another - the
+**	database failed (EIO, ...).  ENOENT is "no such entry": 0, not found.
+**--
 */
-const char *	vbk$atr_uname	(
-		uint32_t	a_uid
+static	int	s_vbk$getent	(
+		int		a_kind,
+		uint32_t	a_id,
+	const	char *		a_name,
+		struct passwd *	a_pw,
+		struct group *	a_gr,
+		char **		a_buf,
+		int *		a_found
+			)
+{
+struct passwd	*l_pres = NULL;
+struct group	*l_gres = NULL;
+#if	defined(_SC_GETPW_R_SIZE_MAX) && defined(_SC_GETGR_R_SIZE_MAX)
+long		l_hint = sysconf((a_kind & 1) ? _SC_GETGR_R_SIZE_MAX : _SC_GETPW_R_SIZE_MAX);
+#else
+long		l_hint = -1;			/* Windows: no such hint, nor a database to ask */
+#endif
+size_t		l_sz = ((l_hint > VBK$K_PWBUF) && (l_hint <= VBK$K_PWBUFMAX)) ? (size_t) l_hint : VBK$K_PWBUF;
+char *		l_buf;
+int		l_rc;
+
+	*a_buf	= NULL;
+	*a_found = 0;
+
+	for ( ;; )
+		{
+		if ( !(l_buf = malloc(l_sz)) )
+			return	ENOMEM;
+
+		switch ( a_kind )
+			{
+			case	0:	l_rc = getpwuid_r((uid_t) a_id, a_pw, l_buf, l_sz, &l_pres);	break;
+			case	1:	l_rc = getgrgid_r((gid_t) a_id, a_gr, l_buf, l_sz, &l_gres);	break;
+			case	2:	l_rc = getpwnam_r(a_name, a_pw, l_buf, l_sz, &l_pres);		break;
+			default:	l_rc = getgrnam_r(a_name, a_gr, l_buf, l_sz, &l_gres);		break;
+			}
+
+		if ( (l_rc != ERANGE) || (l_sz >= VBK$K_PWBUFMAX) )
+			break;
+
+		free(l_buf);
+		l_sz	= ((2 * l_sz) < VBK$K_PWBUFMAX) ? (2 * l_sz) : VBK$K_PWBUFMAX;
+		}
+
+	/* Some modules of NSS say "no such entry" by ENOENT, not by 0 and no result */
+	if ( l_rc == ENOENT )
+		{
+		l_rc	= 0;
+		l_pres	= NULL;
+		l_gres	= NULL;
+		}
+
+	if ( l_rc )
+		{
+		free(l_buf);
+
+		return	l_rc;
+		}
+
+	*a_buf	= l_buf;
+	*a_found = (l_pres != NULL) || (l_gres != NULL);
+
+	return	0;
+}
+
+
+/*
+**  A lookup by name on a restore failed with <a_err>: ENOMEM is said each
+**  time (another file may get its memory); another error (EIO of an LDAP,
+**  ERANGE past VBK$K_PWBUFMAX) once for each name - it is the same for
+**  every file of that owner.  A name not remembered for want of memory is
+**  said again the next time.
+*/
+static	void	s_vbk$lkfail	(
+		int		a_group,
+	const	char *		a_name,
+		int		a_err
+			)
+{
+	if ( a_err == ENOMEM )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+		return;
+		}
+
+	if ( vbk$hash_get(&s_lkwarned [a_group], a_name) )
+		return;
+
+	$VBKMSG(VBACKUP$_NAMELOOKUP, a_group ? "Group" : "User", a_name, a_err, strerror(a_err), "the numeric id saved is used");
+	vbk$hash_put(&s_lkwarned [a_group], a_name, (void *) &s_lkwarned [a_group], NULL);
+}
+
+
+/*
+**  A lookup of the name of an id on a save failed with <a_err>, not ENOMEM
+**  (that one is the caller's): said once for each id - the files of that
+**  owner go into the saveset by the numeric id only, and a restore can map
+**  them by nothing else.  Not remembered for want of memory: said again.
+*/
+static	void	s_vbk$idfail	(
+		int		a_group,
+		uint32_t	a_id,
+		int		a_err
+			)
+{
+char	l_key [16];
+
+	$VBKFAOB(l_key, sizeof(l_key), "!UL", a_id);
+
+	if ( vbk$hash_get(&s_idwarned [a_group], l_key) )
+		return;
+
+	$VBKMSG(VBACKUP$_NAMELOOKUP, a_group ? "GID" : "UID", l_key, a_err, strerror(a_err), "its files are taken by the numeric id only, without the name");
+	vbk$hash_put(&s_idwarned [a_group], l_key, (void *) &s_idwarned [a_group], NULL);
+}
+
+
+/*
+**  The name of a user id, remembered; NULL - the id has no name, or it
+**  could not be looked up: <a_err> (may be NULL) receives the error of
+**  the lookup then, 0 - none.  A lookup short of memory is not remembered.
+*/
+static	const char *	s_vbk$uname	(
+		uint32_t	a_uid,
+		int *		a_err
 			)
 {
 VBK$NAMC *	l_c = &s_ucache [a_uid % VBK$K_NAMCACHE];
-struct passwd	l_pw, *l_res = NULL;
-char		l_buf [4096];
+struct passwd	l_pw;
+char *		l_buf;
+int		l_rc, l_found;
+
+	if ( a_err )
+		*a_err	= 0;
 
 	if ( l_c->valid && (l_c->id == a_uid) )
+		{
+		if ( a_err )
+			*a_err	= l_c->err;
+
 		return	l_c->name [0] ? l_c->name : NULL;
+		}
 
 	l_c->id		= a_uid;
-	l_c->valid	= 1;
+	l_c->valid	= 0;
+	l_c->err	= 0;
 	l_c->name [0]	= '\0';
 
-	if ( !getpwuid_r(a_uid, &l_pw, l_buf, sizeof(l_buf), &l_res) && l_res )
-		vbk$strcpy(sizeof(l_c->name), l_c->name, l_pw.pw_name);
+	if ( (l_rc = s_vbk$getent(0, a_uid, NULL, &l_pw, NULL, &l_buf, &l_found)) )
+		{
+		if ( a_err )
+			*a_err	= l_rc;
+
+		/* Another error (ERANGE past the largest buffer, EIO) is remembered, with the error: asked again it would fail again */
+		l_c->valid	= (l_rc != ENOMEM);
+		l_c->err	= l_rc;
+
+		return	NULL;
+		}
+
+	/* A name cut would be the name of somebody else: none rather */
+	if ( l_found && !(1 & vbk$strcpy(sizeof(l_c->name), l_c->name, l_pw.pw_name)) )
+		l_c->name [0] = '\0';
+
+	free(l_buf);
+	l_c->valid	= 1;
 
 	return	l_c->name [0] ? l_c->name : NULL;
 }
 
-const char *	vbk$atr_gname	(
-		uint32_t	a_gid
+static	const char *	s_vbk$gname	(
+		uint32_t	a_gid,
+		int *		a_err
 			)
 {
 VBK$NAMC *	l_c = &s_gcache [a_gid % VBK$K_NAMCACHE];
-struct group	l_gr, *l_res = NULL;
-char		l_buf [4096];
+struct group	l_gr;
+char *		l_buf;
+int		l_rc, l_found;
+
+	if ( a_err )
+		*a_err	= 0;
 
 	if ( l_c->valid && (l_c->id == a_gid) )
+		{
+		if ( a_err )
+			*a_err	= l_c->err;
+
 		return	l_c->name [0] ? l_c->name : NULL;
+		}
 
 	l_c->id		= a_gid;
-	l_c->valid	= 1;
+	l_c->valid	= 0;
+	l_c->err	= 0;
 	l_c->name [0]	= '\0';
 
-	if ( !getgrgid_r(a_gid, &l_gr, l_buf, sizeof(l_buf), &l_res) && l_res )
-		vbk$strcpy(sizeof(l_c->name), l_c->name, l_gr.gr_name);
+	if ( (l_rc = s_vbk$getent(1, a_gid, NULL, NULL, &l_gr, &l_buf, &l_found)) )
+		{
+		if ( a_err )
+			*a_err	= l_rc;
+
+		/* Another error (ERANGE past the largest buffer, EIO) is remembered, with the error: asked again it would fail again */
+		l_c->valid	= (l_rc != ENOMEM);
+		l_c->err	= l_rc;
+
+		return	NULL;
+		}
+
+	/* A name cut would be the name of somebody else: none rather */
+	if ( l_found && !(1 & vbk$strcpy(sizeof(l_c->name), l_c->name, l_gr.gr_name)) )
+		l_c->name [0] = '\0';
+
+	free(l_buf);
+	l_c->valid	= 1;
 
 	return	l_c->name [0] ? l_c->name : NULL;
+}
+
+/*
+**  The name of a user or a group id; NULL - none, or not looked up:
+**  <a_err> (may be NULL) receives the error then (ENOMEM - for want of
+**  memory, not remembered), 0 - the id has no name
+*/
+const char *	vbk$atr_uname	(
+		uint32_t	a_uid,
+		int *		a_err
+			)
+{
+	return	s_vbk$uname(a_uid, a_err);
+}
+
+const char *	vbk$atr_gname	(
+		uint32_t	a_gid,
+		int *		a_err
+			)
+{
+	return	s_vbk$gname(a_gid, a_err);
 }
 
 
@@ -318,8 +581,26 @@ int		l_flags, l_status = STS$K_SUCCESS;
 	if ( (a_attr->ftype == VBK$K_FT_CHR) || (a_attr->ftype == VBK$K_FT_BLK) )
 		a_attr->rdev	= ((uint64_t) l_stx.stx_rdev_major << 32) | l_stx.stx_rdev_minor;
 
-	a_attr->uname	= vbk$atr_uname(a_attr->uid);
-	a_attr->gname	= vbk$atr_gname(a_attr->gid);
+	/*
+	**  A name that could not be looked up for want of memory is not a file
+	**  without a name; one the database failed to give (EIO of an LDAP) is
+	**  said once for the id, and the file saved by the numeric id only
+	*/
+	{
+	int	l_uerr, l_gerr;
+
+	a_attr->uname	= s_vbk$uname(a_attr->uid, &l_uerr);
+	a_attr->gname	= s_vbk$gname(a_attr->gid, &l_gerr);
+
+	if ( (l_uerr == ENOMEM) || (l_gerr == ENOMEM) )
+		return	STS$K_FATAL;
+
+	if ( l_uerr )
+		s_vbk$idfail(0, a_attr->uid, l_uerr);
+
+	if ( l_gerr )
+		s_vbk$idfail(1, a_attr->gid, l_gerr);
+	}
 
 	if ( a_attr->ftype == VBK$K_FT_SYMLINK )
 		{
@@ -581,9 +862,10 @@ int	vbk$atr_owner	(
 		gid_t *		a_gid
 			)
 {
-struct passwd	l_pw, *l_pres = NULL;
-struct group	l_gr, *l_gres = NULL;
-char		l_buf [4096];
+struct passwd	l_pw;
+struct group	l_gr;
+char *		l_buf;
+int		l_found, l_rc;
 
 	switch ( a_opts->ownmode )
 		{
@@ -600,11 +882,36 @@ char		l_buf [4096];
 	*a_uid	= a_attr->uid;
 	*a_gid	= a_attr->gid;
 
-	if ( a_attr->uname && !getpwnam_r(a_attr->uname, &l_pw, l_buf, sizeof(l_buf), &l_pres) && l_pres )
-		*a_uid	= l_pw.pw_uid;
+	/*
+	**  By the names where this system has them - an entry larger than 4 KB
+	**  too.  One not looked up for want of memory is said; one the database
+	**  failed to look up (EIO of an LDAP) is said once, the numeric id kept,
+	**  and not asked again: an LDAP that cannot be reached may take its
+	**  time out for every file.
+	*/
+	if ( a_attr->uname && !vbk$hash_get(&s_lkwarned [0], a_attr->uname) )
+		{
+		if ( !(l_rc = s_vbk$getent(2, 0, a_attr->uname, &l_pw, NULL, &l_buf, &l_found)) )
+			{
+			if ( l_found )
+				*a_uid	= l_pw.pw_uid;
 
-	if ( a_attr->gname && !getgrnam_r(a_attr->gname, &l_gr, l_buf, sizeof(l_buf), &l_gres) && l_gres )
-		*a_gid	= l_gr.gr_gid;
+			free(l_buf);
+			}
+		else	s_vbk$lkfail(0, a_attr->uname, l_rc);
+		}
+
+	if ( a_attr->gname && !vbk$hash_get(&s_lkwarned [1], a_attr->gname) )
+		{
+		if ( !(l_rc = s_vbk$getent(3, 0, a_attr->gname, NULL, &l_gr, &l_buf, &l_found)) )
+			{
+			if ( l_found )
+				*a_gid	= l_gr.gr_gid;
+
+			free(l_buf);
+			}
+		else	s_vbk$lkfail(1, a_attr->gname, l_rc);
+		}
 
 	return	STS$K_SUCCESS;
 }

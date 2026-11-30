@@ -3,7 +3,7 @@
 ## User's Guide
 
     Order Number:       VBACKUP-UG-0125
-    Software Version:   VBACKUP Version X01-25
+    Software Version:   VBACKUP Version X.01-26
     Operating System:   Linux (x86_64, aarch64); Windows (x86_64) for vbackup.exe, vbkx.exe and the WCX plugin
     Revision/Update:    This manual supersedes the VBACKUP Utility Reference Manual of Version X01-23.
     Date:               27-OCT-2026
@@ -238,7 +238,7 @@ lists it; the third restores it into `/tmp/restore`.
 | Operating system | Linux, x86_64 or aarch64 |
 | Compiler | A C11 compiler (GCC) |
 | Build | CMake 3.16 or later, make |
-| Libraries | StarLet 1.6 or later (required); HELP 1.0 or later (optional: `/HELP` and the help libraries) |
+| Libraries | StarLet 1.9.1 or later (required); HELP 1.0 or later (optional: `/HELP` and the help libraries) |
 | Optional | Go and Rust for `vbkx-go` and `vbkx-rs`; MinGW-w64 and wine for `vbkx.exe` and `vbackup.exe`; Midnight Commander or far2l for their plugins |
 
 Nothing else is needed at run time beyond the C library: VBACKUP links no compression nor crypto
@@ -249,8 +249,8 @@ library.
 Install StarLet (and HELP) first, from their kits. Then:
 
 ```
-# tar xzf vbackup-X01-25.tar.gz
-# cd vbackup-X01-25
+# tar xzf vbackup-X.01-26.tar.gz
+# cd vbackup-X.01-26
 # cmake -S . -B build
 # cmake --build build -j
 # (cd build && ctest)
@@ -1967,8 +1967,15 @@ Asks at the terminal before every file is processed:
 Answer `YES`, `NO`, `QUIT` or `ALL`; the first letter is enough, and an
 empty answer is `NO`. `ALL` processes the rest without asking. `QUIT`
 stops the operation; a save stopped so still closes its saveset properly.
-When there is no terminal, the answer is `QUIT`. `/CONFIRM` is refused on a
-restore `/IMAGE` (CONFQUAL).
+
+The questions go to the terminal of the session (`/dev/tty`), not to the
+standard input: a saveset may come from a pipe and the answers still from
+the keyboard. When the command has no terminal at all - it runs from cron,
+from a batch queue, over `ssh` without `-t`, under `setsid` - `/CONFIRM`
+is refused before anything is done (QUALUSE): no file is touched and no
+saveset is begun. (Before X.01-26 every question was then answered `QUIT`,
+and a save closed a saveset short of the files not yet asked about, with
+success.) `/CONFIRM` is refused on a restore `/IMAGE` (CONFQUAL).
 
 **Example**
 
@@ -2174,8 +2181,18 @@ pipe or a saveset without a catalog it is found by reading. The data is
 checked against the file CRC (CRCERR).
 
 A name that is not in the saveset gives NOTFOUND; a file that is not
-regular gives UNSUPP. An existing output file is kept (FILEEXISTS) unless
-`/REPLACE` is given.
+regular (a directory, a symbolic link, a device, the second name of a hard
+link) gives NOTREGULAR, an error: nothing
+is extracted, and the exit status is 2. An existing output file is kept (FILEEXISTS) unless
+`/REPLACE` is given. A name the catalog has whose record cannot be had at
+the place the catalog gives (a damaged saveset, a lost block, a missing
+volume) is searched for in the whole record stream: found there with
+nothing lost, it is extracted and CATPLACE says the catalog was wrong; not
+found, it is FILLOST (blocks or a volume were lost) or NOTINSTREAM - not
+NOTFOUND. The same when the place is a SOLID record (a group of small
+files) that does not hold the file, even when the file is in one of the
+SOLID records that follow it. A file the saveset ends in the middle of (or whose records stop
+before its end) is FILDAMAGED: the output is incomplete.
 
 **Example**
 
@@ -2200,7 +2217,9 @@ Listing qualifier.
 `VMS` is the listing described under `/BRIEF` and `/FULL`. `LS` prints, with
 no summary, one line per file like `ls -l` - mode, link count, owner,
 group, size, date and time (`mm-dd-yyyy hh:mm:ss`), the full stored name
-and, for a symbolic link, `-> target`. It is meant for programs; the
+and, for a symbolic link, `-> target`; a further name of a hard link is
+listed as a regular file followed by `-> ` and the first stored name of the
+file (the hard link form of the Midnight Commander extfs). It is meant for programs; the
 Midnight Commander plugin reads it.
 
 **Example**
@@ -2646,6 +2665,17 @@ Specifies the owner of the restored or copied files.
 `ORIGINAL` and `DEFAULT` may be abbreviated. An unknown user is reported
 with IVQUAL; an owner that cannot be set, with ATTRERR.
 
+The names of the owner and the group are saved with every file, and looked
+up again on a restore, however large their entries in the user and group
+database are (a group of thousands of members takes more than 4 KB: before
+X.01-26 its files were saved without the group name). A name the database
+fails to look up on a restore - an error, such as EIO of an LDAP server
+that cannot be reached, not "no such name" - is said once for that name
+(NAMELOOKUP), and its files get the numeric id saved. On a save, an id
+whose name the database fails to give is said once for that id (NAMELOOKUP,
+UID or GID), and its files are saved with the number only: a restore cannot
+map them by name.
+
 **Example**
 
 ```
@@ -2756,7 +2786,9 @@ With savesets and no output specifier, rebuilds the journal from their
 catalogs: every entry with the status OK and inode data (X01-02 or later)
 gives a file state, the later saveset winning. A saveset without a
 TRAILER is skipped (NOTRAILER); entries without inode data are counted
-(NOINODE).
+(NOINODE). A saveset from a pipe (`-`, or *node*`::`*file*) is read
+through to its end, its catalog kept as it comes; it is recorded only when
+its TRAILER has come, as `(standard input)` or *node*`::`*file*.
 
 `/RECORD` cannot be combined with `/PHYSICAL`.
 
@@ -3119,13 +3151,13 @@ vbkx-rs and vbkx-pl.
 |---|---|
 | `VBACKUP_KEY_FILE` | The key file of an encrypted saveset when `/KEY_FILE` is not given (*vbkx*, *extractors*, plugins). |
 | `VBACKUP_NOPROMPT` | `1` - never ask for a passphrase at the terminal; without a key file the result is NOKEY. Set by the file manager plugins (*vbkx*). |
-| `VBACKUP_KDFITER` | The PBKDF2 iteration count of a save `/ENCRYPT`, at least 1000; values below are ignored. For tests only - do not lower it for real savesets. The count is stored in the saveset. |
+| `VBACKUP_KDFITER` | The PBKDF2 iteration count of a save `/ENCRYPT`, at least 1000; values below are ignored. A value that is not a whole decimal number (junk, a blank, a `+`), or one beyond 4294967295, is reported on the standard error with its column and the default is used. For tests only - do not lower it for real savesets. The count is stored in the saveset. |
 | `VBACKUP_NOSIMD` | `1` - compute the parity of `/PARITY` by the portable code even where the processor has vector instructions for it (AVX2, SSSE3 on x86; NEON on aarch64); for trouble-shooting. |
 | `VBACKUP_NOHWCRYPTO` | `1` - compute SHA-256 by the portable code even where the processor has instructions for it (aarch64); for trouble-shooting. |
-| `VBACKUP_CTHREADS` | The threads of the encryption and of the decompression of a restore, `/COMPARE`, `/VERIFY` (X01-23), the caller included: the number of processors by default, at most 8; `1` - none. |
-| `VBACKUP_ZTHREADS` | The threads that compress a save `/DATA_FORMAT=COMPRESSED`: the number of processors by default, at most 8; `1` or less - none. |
+| `VBACKUP_CTHREADS` | The threads of the encryption and of the decompression of a restore, `/COMPARE`, `/VERIFY` (X01-23), the caller included: the number of processors by default, at most 8; `1` - none. A value that is not a whole decimal number (junk, a blank, a `+`), or one out of range (beyond 2147483647; such a value used to mean "the most"), is reported on the standard error with its column and the default is used. |
+| `VBACKUP_ZTHREADS` | The threads that compress a save `/DATA_FORMAT=COMPRESSED`: the number of processors by default, at most 8; `1` or less - none. A value that is not a whole decimal number (junk, a blank, a `+`), or one out of range (beyond 2147483647; such a value used to mean "the most"), is reported on the standard error with its column and the default is used. |
 | `VBACKUP_PIPELINE` | `0` - the saveset is written without the writer thread, for trouble-shooting. The hints to the page cache stay; the saveset is the same. |
-| `VBACKUP_PREFETCH` | The threads that read the next files ahead in a save or a copy: 8 by default, at most 64; `0` - none. More may help on NFS or a slow network disk, fewer on a single slow hard disk. |
+| `VBACKUP_PREFETCH` | The threads that read the next files ahead in a save or a copy: 8 by default, at most 64; `0` - none. More may help on NFS or a slow network disk, fewer on a single slow hard disk. A value that is not a whole decimal number (junk, a blank, a `+`), or one out of range (beyond 2147483647; such a value used to mean "the most"), is reported on the standard error with its column and the default is used. |
 | `VBACKUP_RSH` | The command that starts VBACKUP on another node for *node*`::`*file* (Section 3.10), in place of `ssh`. It is run as *command* *node* *remote-command*, the way ssh is. |
 | `VBACKUP_HELPLIB` | The help library used by `/HELP`. |
 | `HOME` | The directory of the default journal of a user other than root. |
@@ -3209,6 +3241,22 @@ delete could not be deleted. The data of the file is restored.
 root, or give `/OWNER=DEFAULT`; give `/NOXATTRS` if the extended attributes
 are not wanted. Some attributes cannot be held by the target file system
 (for example, ACLs on vfat).
+
+---
+
+**BADNUM**, Column: *n* - *what is wrong*
+
+**Facility:** VBACKUP. **Severity:** Informational.
+
+**Explanation:** Follows IVQUAL when the value of a qualifier is not a number
+of the form the qualifier takes, and says where: *n* is the column of the value
+(1 - its first character), *what is wrong* - `not a decimal number`, `junk
+after the value`, `the number is out of range`, `the value is cut short`.
+`/VOLUME_SIZE` is decimal digits, then K, M, G or T and an optional B, and must
+fit 64 bits once multiplied. A numeric `/BY_OWNER` is decimal digits, up to
+4294967295. Neither takes a sign or a blank.
+
+**User Action:** Correct the value at that column.
 
 ---
 
@@ -3299,6 +3347,55 @@ correct.
 **User Action:** Keep the files restored; restore the damaged ones from
 another saveset. Next time give a smaller `/GROUP_SIZE`, and keep two copies
 of important savesets.
+
+---
+
+**CATCOUNT**, Saveset: *saveset* - its catalog holds *n* entries, its trailer counts *m*: the catalog is damaged or incomplete
+
+**Facility:** VBACKUP. **Severity:** Error.
+
+**Explanation:** The trailer of a saveset counts the entries of its catalog
+(NENTRIES), and the catalog read holds another number: entries are missing.
+The record stream of the saveset is still read whole, so a restore of all of
+it restores every file the stream holds; what the catalog alone is used for
+is not trusted:
+
+- `/LIST` lists what the catalog holds - the listing is short;
+- a restore names fewer files that the stream lacked;
+- `/COMPARE` and `/VERIFY` count it as a difference;
+- `/INCREMENTAL` refuses the saveset (NOTINCR): it would delete the files
+  the catalog lacks as removed since;
+- `/EXTRACT` of a name not in the catalog searches the record stream;
+- the rebuild of a journal records only the files of the catalog (the rest
+  are saved again by the next `/SINCE=BACKUP`);
+- `vbkx` says it in its own words and reads the whole saveset.
+
+A save of VBACKUP X.01-26 or later never writes such a saveset: a catalog
+spool it cannot write or read back whole fails the save (WRITERR or READERR,
+FATALSAVE). An older one could, when its temporary catalog spool failed.
+
+**User Action:** Restore from the saveset without `/INCREMENTAL` and list it
+with `vbkx l`, which reads the whole stream then; make a new full save.
+
+---
+
+**CATPLACE**, File: *name* - its record was not at the place its catalog entry gives: it was found by reading the whole record stream
+
+**Facility:** VBACKUP. **Severity:** Warning.
+
+**Explanation:** `/EXTRACT` found the name in the catalog, but the place
+its entry gives did not lead to its FILE record: the place is not in the
+saveset, or another record is there. The whole record stream was searched,
+as for a saveset without a catalog, and the file was found and extracted
+(checked as always: CRCERR; unless the output is refused, FILEEXISTS or
+OPENOUT), with no block lost on the way: the catalog entry is wrong. The
+same when the place is a SOLID record that does not hold the file and the
+file was found in a later SOLID record. When the file found is not a regular
+one, NOTREGULAR comes before CATPLACE, and nothing is extracted. A file not found by that search is FILLOST (blocks or a
+volume were lost) or NOTINSTREAM, without CATPLACE.
+
+**User Action:** Check the extracted file; verify the saveset with
+`/COMPARE` or `vbkx t`, and make a new save.
 
 ---
 
@@ -3515,7 +3612,10 @@ parts. Since X01-22 it also names the file at which lost blocks, or the
 end of an interrupted saveset, cut a SOLID record (Section 3.7): the
 files before it in the SOLID are restored whole, it is restored as far
 as it came, the files after it are FILLOST. A saveset with compressed
-data read by VBACKUP before X01-04 gives this message as well.
+data read by VBACKUP before X01-04 gives this message as well. Since
+X.01-26 `/EXTRACT` also names with it a file whose records stop before its
+end - the saveset ends there (an interrupted save, a volume cut short) or
+cannot be read further - with no bad block involved: the output is short.
 
 **User Action:** Restore the file from another saveset. All files not named
 in a message are correct.
@@ -3728,6 +3828,8 @@ name with `.bck` or `.sav`, or give `/SAVE_SET`.
 **Explanation:** The value of a qualifier is not legal: `/BLOCK_SIZE` outside
 8192 to 1048576 or not a multiple of 512; `/GROUP_SIZE` above 100;
 `/VOLUME_SIZE` not a size or less than (group size + 3) x block size;
+`/VOLUME_SIZE` or a numeric `/BY_OWNER` with a sign, a blank or anything
+after the value (followed by BADNUM);
 `/BY_OWNER` or `/OWNER` naming an unknown user; `/DATA_FORMAT` with an unknown
 keyword.
 
@@ -3754,8 +3856,11 @@ understands.
 given, and no home directory`; `cannot make its directory`; `cannot be
 opened` (the journal or its lock file); `cannot be locked`; `cannot be read,
 or is too short`; `is no journal, or is damaged`; `cannot be created`,
-`cannot be written` (the temporary file); `cannot be replaced`. A save with
-`/SINCE=BACKUP` or `/RECORD` that cannot open the journal is not made.
+`cannot be written` (the temporary file); `cannot be replaced`; `is not
+written` - a save `/RECORD` (or a rebuild) had no memory for an item of the
+journal: the saveset is complete, the journal stays as it was (the files are
+saved again by the next `/SINCE=BACKUP`). A save with `/SINCE=BACKUP` or
+`/RECORD` that cannot open the journal is not made.
 
 **User Action:** Correct the cause given by *reason*. A damaged journal can
 be rebuilt: delete it and give the savesets with `/RECORD`.
@@ -3834,6 +3939,32 @@ left the volume out (its own MISSVOL).
 
 ---
 
+**NAMELOOKUP**, User|Group: *name*, errno: *n* - cannot be looked up (*reason*): the numeric id saved is used
+
+**NAMELOOKUP**, UID|GID: *id*, errno: *n* - cannot be looked up (*reason*): its files are taken by the numeric id only, without the name
+
+**Facility:** VBACKUP. **Severity:** Warning.
+
+**Explanation:** A restore with `/OWNER=ORIGINAL` looks the owner and the
+group saved with a file up by their names. The user or group database
+failed that lookup with an error - not "no such name": EIO of an LDAP or
+NIS server that cannot be reached, for example, or an entry too large even
+for 16 MB. The files of that name get the numeric id saved, as when the
+name is unknown here. It is said once for each name, and the name is not
+asked again; for want of memory it is NOMEM instead.
+
+The second form is of a save: the name of the owner (UID) or the group
+(GID) of a file could not be had for the same reason. The file is saved
+(or, by a copy of files, taken) with the number only, as a file whose id has no name; `/LIST /FULL` shows
+`?` for the name. It is said once for each id.
+
+**User Action:** Mend the database (`getent passwd` *name*), and restore
+again those files whose numeric ids are wrong here; or give `/OWNER=`*user*.
+After a save, mend the database (`getent passwd` *id*) and save again if
+the names are needed on a restore.
+
+---
+
 **NOCATALOG**, Saveset: *saveset* - has no catalog: it is listed by reading it whole
 
 **Facility:** VBACKUP. **Severity:** Warning.
@@ -3898,8 +4029,56 @@ manager), or `VBACKUP_NOPROMPT=1` forbids asking.
 
 **Facility:** VBACKUP. **Severity:** Fatal.
 
-**Explanation:** Memory could not be allocated. The operation stops; a save
-in progress ends with FATALSAVE.
+**Explanation:** Memory could not be allocated. The operation stops with the
+completion code 2. A save that has begun writing its saveset - memory short
+in the walk of a directory, for a file, a catalog entry or a record, or in
+the ring of the compression - ends with FATALSAVE and leaves the saveset
+without a TRAILER: `/LIST` and a restore of it report NOTRAILER, so it is
+never taken for a complete one. Short before the saveset is created - also
+for the name of the user or the absolute name of a base that go into the
+SUMMARY - the save ends with NOMEM alone and writes nothing. Short for an
+item of the journal of `/RECORD`, after the saveset is complete: JNLERR
+follows and the journal is not written. A compression that has no memory
+for its work stores that record as it is; the save goes on.
+
+Short while a saveset is opened - by `/LIST`, a restore, `/EXTRACT`,
+`/COMPARE`, `/VERIFY`, the journal rebuild (`/RECORD` of a saveset), an
+`/IMAGE` or `/PHYSICAL` restore, of a file or a pipe alike, for its
+SUMMARY, its TRAILER or what the passphrase opens: NOMEM says it, not
+OPENIN, NOTSAVESET or NOTRAILER (before X.01-26 those, and the rebuild
+recorded 0 files). The operation stops there, and so do `/LIST`, a restore,
+`/COMPARE`, `/VERIFY`, the rebuild, `/EXTRACT` and the `/PHYSICAL`
+restore short of memory later, while they read the saveset (a pipe gives
+its TRAILER at its end): a restore restores no further saveset of the
+command and does not name the files it did not reach lost (FILLOST,
+NOTINSTREAM, UNNAMED), `/COMPARE` does not name them missing, the journal
+rebuild ends with JNLERR and writes no journal, `/EXTRACT` does not say
+NOTFOUND, FILLOST, NOTINSTREAM or FILDAMAGED, the `/PHYSICAL` restore not
+FILDAMAGED (before X.01-26 those were said instead) - what they wrote up
+to there stays, incomplete. Of a saveset that
+does not open for want of memory vbkx says "cannot be read for want of
+memory", and "cannot be read on for want of memory" when it runs short
+while it lists, extracts or tests it - status 2, never "not extracted",
+"incomplete", "the catalog is damaged" or a listing cut short with status
+0. The WCX plugin returns E_NO_MEMORY in both cases: for the open (its
+catalog read there), for the header or the file in hand, and for every
+call after it.
+
+Short to decompress a record (the decoder of LZMA, `/LEVEL=6` to `9`,
+takes memory of its own for every compressed record and every SOLID
+record) is the same: NOMEM, and the reader stops; never BADREC, FILDAMAGED,
+FILLOST, UNNAMED or COMPARERR (before X.01-26 the record was taken for a
+damaged one: those were said, the files of a SOLID record named lost).
+The file a restore is writing when it runs short, here or while it reads
+on, is left as it is and not named FILDAMAGED. vbkx says "cannot be read
+on for want of memory", not "a data record that makes no sense"; the WCX
+plugin E_NO_MEMORY, not E_BAD_DATA. No memory to judge whether a single
+input is a saveset of OpenVMS BACKUP (its first block) is NOMEM too, status
+2, before anything is done (for an OpenVMS saveset it was NOTSAVESET
+before X.01-26, or, with an output given, the saveset file copied there
+as a file); vbkx says "cannot be read for want of memory", not "is
+not a saveset", and stops with status 2 when it runs short while it reads
+one.
 
 **User Action:** Free memory, or raise the limits of the process, and repeat
 the operation.
@@ -3935,7 +4114,11 @@ display it; success is shown by COMPLETED and the exit status 0.
 **Facility:** VBACKUP. **Severity:** Error.
 
 **Explanation:** `/EXTRACT` names a file that the saveset does not hold.
-The name must be exact, as `/LIST` shows it, without wildcards.
+The name must be exact, as `/LIST` shows it, without wildcards. A file an
+incremental saveset only lists as present (saved in an earlier one) is not
+in it either. A name the catalog has with a place, but the record stream
+does not, is NOTINSTREAM or FILLOST instead (see CATPLACE); a file that is
+not a regular one, NOTREGULAR.
 
 **User Action:** List the saveset and give the stored name.
 
@@ -4005,6 +4188,24 @@ what can be restored and make a new saveset.
 
 ---
 
+**NOTREGULAR**, File: *name* - *reason*: nothing extracted
+
+**Facility:** VBACKUP. **Severity:** Error.
+
+**Explanation:** `/EXTRACT` names a directory, a symbolic link, a device or
+another file that has no contents to write out (*reason* `is not a regular
+file - /EXTRACT writes out the contents of a regular file only`), or the
+second name of a hard link, whose contents are stored under its first name
+(`is a hard link: its contents are stored under` *first name* `- extract
+that name`). Nothing is extracted, and the exit status is 2. Before
+X.01-26 this was UNSUPP followed by NOTFOUND.
+
+**User Action:** For a hard link, extract its first name. Restore anything
+else with a selection instead, for example `vbackup home.bck /tmp/out
+/SELECT=`*name*.
+
+---
+
 **NOTSAVESET**, File: *file* - is not a saveset
 
 **Facility:** VBACKUP. **Severity:** Error.
@@ -4015,8 +4216,11 @@ is not one; or the input of a copy of a saveset does not begin with the
 volume header of volume 1. A VBACKUP, vbkx or plugin before X01-21 says
 it of a saveset of format version 3, one written with compression by
 X01-21 or later without `/NOSOLID` (see `/SOLID`); before X01-14, of one
-of version 2 (`/PARITY=2` or more). With *node*`::`*file* the file is `-`: VBACKUP
-there sent nothing, and its messages above say why.
+of version 2 (`/PARITY=2` or more). With *node*`::`*file* the file is
+*node*`::`*file* (`-` before X.01-26): VBACKUP there sent nothing, or not a
+saveset, and its messages above say why. From a pipe it is `(standard input)`.
+A saveset without memory for its SUMMARY is NOMEM, not NOTSAVESET (before
+X.01-26, NOTSAVESET).
 
 **User Action:** Give the first volume of one saveset. For a saveset of
 version 3 or 2, use VBACKUP X01-21 or later; for an older reader, save
@@ -4029,7 +4233,8 @@ with `/NOSOLID` (and without `/PARITY` of 2 or more).
 **Facility:** VBACKUP. **Severity:** Error.
 
 **Explanation:** A directory met by a save or a copy could not be opened or
-read; what it holds is not saved.
+read; what it holds is not saved. A directory that cannot be read for want
+of memory stops the operation with NOMEM instead.
 
 **User Action:** Run the save as a user who can read the directory (root),
 or exclude it.
@@ -4044,7 +4249,12 @@ or exclude it.
 of a specification during a save or a copy, a saveset, a device of a
 `/PHYSICAL` save, the input of a save `/IMAGE`, a file being compared; or the
 name is too long (errno 36). When the input of a command does not exist
-and no output is given, OPENIN reports it with errno 2.
+and no output is given, OPENIN reports it with errno 2. A base of a save or
+a copy whose absolute name cannot be found (the current directory was
+removed, the name is too long) stops the operation: a save ends with
+FATALSAVE, since the journal keys the files by that name. A saveset that
+cannot be opened for want of memory is NOMEM instead (before X.01-26,
+OPENIN with errno 12).
 
 **User Action:** Check the name and the permissions.
 
@@ -4262,7 +4472,8 @@ a copy of a saveset (`the input must be one saveset (or -), and there must
 be an output`); `/PHYSICAL` or `/IMAGE` with more than one input (`one input - one device or volume - a
 saveset`) or more than one saveset (`one saveset at a time`); `/ORIGINAL`
 with an output specifier, or with `/INCREMENTAL` and a saveset of several
-bases.
+bases; `/CONFIRM` when the command has no terminal to ask at (`there is no
+terminal to ask at (/dev/tty): give it only in an interactive session`).
 
 On Windows, `not on Windows` is said of `/PHYSICAL` and `/IMAGE`:
 `vbackup.exe` has neither (section 1.17).
@@ -4278,6 +4489,9 @@ On Windows, `not on Windows` is said of `/PHYSICAL` and `/IMAGE`:
 **Explanation:** A read failed: a file being saved (it is saved with the
 status READERR up to the failure, and is not recorded in the journal), a
 file being copied or compared, or the temporary catalog spool of a save.
+The catalog spool read back short (`fewer entries than were spooled`) or
+failing fails the save: FATALSAVE follows and the saveset has no trailer,
+never a catalog short of entries.
 
 **User Action:** Check the device and the file; save the file again.
 
@@ -4419,7 +4633,10 @@ that is wanted.
 `compare`, `extract`, `copy`, `rebuild of the journal` or `copy of a
 saveset`. The standard input and output are shown as `(standard input)`
 and `(standard output)`; the output of a restore `/ORIGINAL` as `(where
-its files came from)`; a saveset on another node as *node*`::`*file*. When
+its files came from)`; a saveset on another node as *node*`::`*file*. The
+other messages that name a saveset name them so too: a saveset of another
+node, which comes through the standard input, is *node*`::`*file* there as
+well (CATCOUNT, NOTRAILER, NOTSAVESET, MISSVOL, WRONGKEY, ...). When
 several input specifications are given, all are shown as they were
 given. Displayed without `/LOG`; a listing does not display it. VBACKUP on
 another node displays its own STARTED, with the operation `copy of a
@@ -4472,8 +4689,9 @@ an older saveset.
 
 **Explanation:** A file of a type that cannot be made here was not restored:
 `an unknown file type`; `a special file` that could not be created (a device
-file restored by a user other than root, a socket); or, for `/EXTRACT`,
-`anything but a regular file`.
+file restored by a user other than root, a socket). `/EXTRACT` of a file
+that is not a regular one is NOTREGULAR (before X.01-26, UNSUPP `anything
+but a regular file` and then NOTFOUND).
 
 On Windows every FIFO, socket and device of a Linux saveset is said so
 (errno 40, Function not implemented): Windows has no such files.
@@ -4537,9 +4755,10 @@ Section 3.16 describes.
 **Facility:** VBACKUP. **Severity:** Error.
 
 **Explanation:** A write failed: a volume of the saveset (the save then ends
-with FATALSAVE), the catalog spool, a restored or extracted file, the
-standard output, the listing file, or the output device of a `/PHYSICAL`
-restore.
+with FATALSAVE), the catalog spool (also when only its last flush, just
+before the catalog is written, fails - the save ends with FATALSAVE too), a
+restored or extracted file, the standard output, the listing file, or the
+output device of a `/PHYSICAL` restore.
 
 **User Action:** Most often the output is full (errno 28): free space, or cut
 the saveset into volumes, and repeat the operation.
@@ -5007,7 +5226,7 @@ for the standard input), then the options and names in any order.
 
 | Command | Action |
 |---|---|
-| `l` | Lists the files, one line each, from the catalog (or from the stream when there is none). |
+| `l` | Lists the files, one line each, from the catalog (or from the stream when there is none, or when it lacks entries its trailer counts - said, exit status 1). |
 | `x` | Extracts all files in one pass, or only the names given, each reached through the catalog. A directory name takes everything below it. |
 | `p` | Writes one file to the standard output. |
 | `t` | Reads the whole saveset and checks every checksum; on success displays *saveset*`: all files read, all checksums match`. A file of the catalog the stream did not give is named, and the check fails. |

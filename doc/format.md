@@ -394,7 +394,7 @@ END and TRAILER tags:
 | 101 | CATBLK | u64 | its blkno |
 | 102 | CATOFF | u32 | offset of the record header in its payload |
 | 103 | NVOLS | u32 | number of volumes |
-| 104 | NENTRIES | u64 | catalog entries |
+| 104 | NENTRIES | u64 | catalog entries; a reader sets the entries of the catalog it reads against it (CATCOUNT) |
 
 END carries 96..98; 99 is in the TRAILER only - the number of blocks
 is known only once the stream has ended.  The TRAILER block payload is

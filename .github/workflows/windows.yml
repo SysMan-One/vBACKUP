@@ -21,6 +21,10 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-04 : STARLET_REF 25ff54a = StarLet 1.9.1 (was v1.6.9), with
+#					release.yml: lib/vbkscn.c (X.01-26) needs its $SCAN_FAO,
+#					scanfao.c is compiled into the images for Windows.
+#
 #		20-OCT-2026	RRL	X-03 : StarLet v1.6.9: builds with the GCC 14 of MSYS2.
 #
 #		20-OCT-2026	RRL	X-02 : LICENSE, NOTICE and COPYING.MinGW-w64 in the
@@ -39,7 +43,7 @@ on:
 
 env:
   STARLET_REPO: SysMan-One/utility_routines
-  STARLET_REF: v1.6.9
+  STARLET_REF: 25ff54afb32e38e3f32c7683781072cc10b25e11     # StarLet 1.9.1
 
 jobs:
   linux:

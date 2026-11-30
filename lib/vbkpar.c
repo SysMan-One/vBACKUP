@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPAR"
-#define	__IDENT__	"X01-08"
-#define	__REV__		"1.8.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -33,6 +33,14 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26		29-NOV-2026	RRL
+**		VBACKUP_CTHREADS parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1), not
+**		by strtol(): a signed decimal and nothing else, -2147483648 to
+**		2147483647.  A value out of that range (99999999999 was clamped to the
+**		most threads) and a junk value ("abc", "4x", " 4", "+4", read as
+**		its leading number or as 0) - 0 meant one thread; now it is logged with its
+**		column and the default stands.
+**
 **	X01-08		 5-OCT-2026	RRL
 **		Initial version.
 **
@@ -46,6 +54,7 @@
 
 #include	"vbkcrp.h"
 #include	"vbkos.h"
+#include	"vbkscn.h"
 
 #define	VBK$K_PARMAX	8			/* Threads at most, the caller included		*/
 
@@ -171,6 +180,7 @@ uint32_t	vbk$par_init	(void)
 {
 const char *	l_env = getenv("VBACKUP_CTHREADS");
 long		l_n = sysconf(_SC_NPROCESSORS_ONLN);
+int64_t		l_v;
 
 	/* Started once; a second call gives the same pool back to the cryptography */
 	if ( s_nthr )
@@ -180,8 +190,8 @@ long		l_n = sysconf(_SC_NPROCESSORS_ONLN);
 		return	s_nthr + 1;
 		}
 
-	if ( l_env && *l_env )
-		l_n	= strtol(l_env, NULL, 10);
+	if ( 1 & vbk$scn_env("VBACKUP_CTHREADS", l_env, INT32_MIN, INT32_MAX, &l_v) )
+		l_n	= (long) l_v;
 
 	l_n	= (l_n < 1) ? 1 : (l_n > VBK$K_PARMAX) ? VBK$K_PARMAX : l_n;
 

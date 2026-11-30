@@ -661,7 +661,9 @@ the totals, and how it ended and how long it took
 ## /CONFIRM -- ask before every file
 
 Asks at the terminal before every file: answer YES, NO, QUIT or ALL.
-An empty answer is NO.
+An empty answer is NO. Without a terminal (cron, a batch job, ssh
+without -t) /CONFIRM is refused at once with %VBACKUP-E-QUALUSE, and
+nothing is done.
 
 ## /REPLACE -- overwrite what is there
 
@@ -688,6 +690,12 @@ DEFAULT leaves the files to you. This is the default for everybody
 else, who cannot give files away anyway.
 
 user gives all files to that user.
+
+A name the user or group database fails to look up (an LDAP server
+that cannot be reached: EIO) is said once, NAMELOOKUP; its files get
+the number saved. On a save, an owner or group id whose name cannot be
+had so is said once too (NAMELOOKUP, UID or GID): its files are saved
+with the number only.
 
 ## /LIST -- list the saveset
 
@@ -732,7 +740,11 @@ It is meant for programs to read.
 Writes the contents of one file to the output-spec, or to the
 standard output. The name is exact, without wildcards; /LIST shows
 it. The file is found through the catalog, so this is fast even in a
-big saveset.
+big saveset. When the catalog's place for it does not hold it, the
+whole saveset is searched (found: CATPLACE; lost: FILLOST; never there: NOTINSTREAM). A file the
+saveset ends in the middle of is FILDAMAGED. A directory, a link or a
+device has no contents to extract: NOTREGULAR, an error; the second
+name of a hard link too - extract its first name.
 
 ```
 $ vbackup home.bck /EXTRACT=rrl/notes.txt | less
@@ -758,7 +770,9 @@ saves only what changed since. A file that changed while it was saved,
 or could not be read, is not recorded, so it is saved again next time.
 
 With savesets and no output (vbackup a.bck,b.bck /RECORD): the journal
-is rebuilt from their catalogs. Use it when the journal is lost.
+is rebuilt from their catalogs. Use it when the journal is lost. A
+saveset from a pipe ("-" or node::file) is read to its end; it is
+recorded only when its trailer came.
 
 ## /JOURNAL -- which journal
 
@@ -1214,6 +1228,30 @@ saveset; and report it, with the saveset. /COMPARE and /VERIFY report
 such a file with COMPARERR and count it as a difference; vbkx says
 "not extracted: the catalog has it, the record stream does not".
 
+**%VBACKUP-E-CATCOUNT.** The trailer of the saveset counts more
+catalog entries than its catalog holds: the catalog is short. The
+files are still in the record stream, and a plain restore restores
+them all; but /LIST shows only what the catalog holds, /INCREMENTAL
+refuses the saveset (it would delete what the catalog lacks), and
+/COMPARE counts a difference. A VBACKUP of X.01-26 or later never
+writes such a saveset. List it with "vbkx l", which then reads the
+whole stream, and make a new full save.
+
+**%VBACKUP-W-CATPLACE.** /EXTRACT found the name in the catalog, but
+not the file at the place the catalog gives; it found the file by
+reading the whole saveset, nothing lost on the way, and extracted and
+checked it. Also when the place is a SOLID (a group of small files)
+without the file, and the file is in a SOLID after it. The catalog
+entry is wrong: verify the saveset and make a new save.
+
+**%VBACKUP-W-NAMELOOKUP.** On a restore the user or group database
+failed to look a name up (EIO of an LDAP server, for example): the
+files of that name get the user or group number saved. It is said
+once for each name. Mend the database, or give /OWNER=user. On a
+save ("UID: n" or "GID: n"): the name of an id could not be had, the
+files are saved (or copied) with the number only; said once for each id. Mend the
+database and save again if the names are needed.
+
 **%VBACKUP-W-UNNAMED.** Blocks were lost, and the saveset has no
 catalog, or its catalog was damaged too. Some files may be missing
 from the output, and VBACKUP cannot name them all. Compare the output
@@ -1315,6 +1353,8 @@ that were in the cache stay there.
 %VBACKUP-E-FILDAMAGED   a file is incomplete: data was lost
 %VBACKUP-E-FILLOST      a file was not restored: its records were lost
 %VBACKUP-E-NOTINSTREAM  a file of the catalog is not in the record stream
+%VBACKUP-E-CATCOUNT     the catalog does not hold the entries the trailer counts
+%VBACKUP-W-CATPLACE     /EXTRACT: the file was not where the catalog says: found elsewhere
 %VBACKUP-W-UNNAMED      files were lost and cannot all be named
 %VBACKUP-E-PHYSMOUNTED  /PHYSICAL: the device is mounted
 %VBACKUP-E-PHYSHELD     /PHYSICAL: the device is in use (LVM, RAID, swap)
@@ -1347,11 +1387,14 @@ that were in the cache stay there.
 %VBACKUP-E-COMPARERR    a difference between the saveset and the disk
 %VBACKUP-W-ATTRERR      an attribute could not be restored
 %VBACKUP-W-UNSUPP       a file of this type could not be restored
+%VBACKUP-W-NAMELOOKUP   the user or group database failed a lookup: the number is used
 %VBACKUP-E-NOTFOUND     /EXTRACT: no such file in the saveset
+%VBACKUP-E-NOTREGULAR   /EXTRACT: not a regular file, nothing extracted
 %VBACKUP-W-NOFILES      a specification selected no file
 %VBACKUP-W-TOODEEP      directories are nested too deep
 %VBACKUP-F-NOMEM        memory cannot be allocated
 %VBACKUP-E-IVQUAL       the value of a qualifier is illegal
+%VBACKUP-I-BADNUM       ... the column where the number goes wrong
 %VBACKUP-E-IVTIME       a time value is illformed
 %VBACKUP-E-CONFQUAL     two qualifiers exclude each other
 %VBACKUP-E-NOPARAM      a parameter is missing

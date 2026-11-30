@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWCX"
-#define	__IDENT__	"X01-21"
-#define	__REV__		"1.21.0"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -107,6 +107,28 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL)
+**		is E_NO_MEMORY for the file in hand and every call after; before, it was
+**		taken for a bad record - E_BAD_DATA (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		No memory while the archive is read - VBK$RD_NEXT STS$K_FATAL, an entry
+**		of the catalog or a FILE record that cannot be copied, the table of
+**		the catalog or of the files gone by - is E_NO_MEMORY: the archive does
+**		not open (its catalog), or the header or the file in hand fails with
+**		it, and so does every call after.  Before, the catalog was taken for
+**		a damaged one and the stream listed instead, an entry or a FILE
+**		record was left out (the listing one file short, with E_END_ARCHIVE),
+**		the end of the stream was E_BAD_DATA (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		No memory while an archive is opened - to read the key file, for the
+**		TRAILER or the SUMMARY opened with the passphrase (VBK$RD_SETKEY), for
+**		a volume asked for (VBK$RD_ADDVOL) - is E_NO_MEMORY; before, E_EOPEN,
+**		or the archive opened without its TRAILER or the volume (TheWorks todo
+**		of 29-NOV-2026).
 **
 **	X01-21		 7-OCT-2026	RRL
 **		Version 3: the SOLID records opened by the reader; a file whose place
@@ -327,6 +349,7 @@ typedef struct vbkw_arc_t
 	VBK$LOC		lookloc;
 	VBKW$ENT *	seen;			/* Stream: the files gone by, for a further name */
 	size_t		nseen, szseen;
+	int		nomem;			/* No memory to read on: E_NO_MEMORY from now on */
 
 	struct vbkw_lnk_t			/* Symbolic links, made at the close		*/
 	{
@@ -597,7 +620,8 @@ int		l_status;
 /*
 **  The catalog into the archive: every entry saved here (not PRESENT),
 **  with a safe name; a further name of a file points to the entry that
-**  holds the data.  0 - no catalog, or a damaged one: read the stream.
+**  holds the data.  0 - no catalog, or a damaged one: read the stream;
+**  -1 - no memory to read it, or to keep an entry: the archive is given up.
 */
 static	int	s_vbkw$catalog	(
 		VBKW$ARC *	a_arc
@@ -642,7 +666,11 @@ int		l_status, l_hole;
 			if ( (l_off + 4 + l_elen) > l_len )
 				break;
 
-			if ( (1 & s_vbkw$parse(l_body + l_off + 4, l_elen, &l_e)) )
+			/* No memory for its strings: left out, the listing would be short - the archive is given up */
+			if ( STS$K_FATAL == (l_status = s_vbkw$parse(l_body + l_off + 4, l_elen, &l_e)) )
+				break;
+
+			if ( (1 & l_status) )
 				{
 				if ( (l_e.status == VBK$K_FS_PRESENT) || !s_vbkw$nameok(l_e.path) )
 					s_vbkw$entfree(&l_e);
@@ -655,6 +683,7 @@ int		l_status, l_hole;
 						if ( !l_p )
 							{
 							s_vbkw$entfree(&l_e);
+							l_status = STS$K_FATAL;
 							break;
 							}
 
@@ -668,9 +697,18 @@ int		l_status, l_hole;
 
 			l_off	+= 4 + l_elen;
 			}
+
+		if ( l_status == STS$K_FATAL )
+			break;
+
+		l_status = STS$K_SUCCESS;
 		}
 
-	/* A catalog with a hole lists less than there is: the stream lists all that can be had */
+	/*
+	**  A catalog with a hole lists less than there is: the stream lists all
+	**  that can be had.  No memory to read it on (VBK$RD_NEXT STS$K_FATAL) or
+	**  to keep an entry: not a hole - the archive is given up.
+	*/
 	if ( l_hole || l_r->resync || !(1 & l_status) || !a_arc->nents )
 		{
 		for ( size_t i = 0; i < a_arc->nents; i++ )
@@ -680,7 +718,7 @@ int		l_status, l_hole;
 		a_arc->ents	= NULL;
 		a_arc->nents	= 0;
 
-		return	0;
+		return	(l_status == STS$K_FATAL) ? -1 : 0;
 		}
 
 	/* A further name of a file: the entry of its first name holds the data */
@@ -712,8 +750,9 @@ int		l_status, l_hole;
 **  more, which the user refuses.  A volume refused is reported as VBKX
 **  does: a file with records there fails with E_BAD_DATA; without the
 **  TRAILER the stream is read, and the listing ends with E_BAD_DATA.
+**  STS$K_FATAL - no memory to take a volume in: the archive is given up.
 */
-static	void	s_vbkw$volumes	(
+static	int	s_vbkw$volumes	(
 		VBKW$ARC *	a_arc
 			)
 {
@@ -722,9 +761,10 @@ char		l_spec [VBK$K_SZ_SPEC];
 WCX$WCHAR	l_w [WCX$K_NAMEW];
 char		l_a [WCX$K_NAMEW];
 uint32_t	l_last = l_r->nvols + (l_r->trailer ? 0 : 1);
+int		l_status;
 
 	if ( !a_arc->cvpw && !a_arc->cvp )
-		return;
+		return	STS$K_SUCCESS;
 
 	for ( uint32_t v = 2; (v <= l_last) && (v <= VBK$K_MAXVOL); v++ )
 		{
@@ -755,10 +795,15 @@ uint32_t	l_last = l_r->nvols + (l_r->trailer ? 0 : 1);
 			s_vbkw$tonarrow(l_w, l_spec, sizeof(l_spec));
 			}
 
+		if ( STS$K_FATAL == (l_status = vbk$rd_addvol(l_r, v, l_spec)) )
+			return	STS$K_FATAL;
+
 		/* Taken in, and still no TRAILER: the next one is wanted too */
-		if ( (1 & vbk$rd_addvol(l_r, v, l_spec)) && (v == l_last) && !l_r->trailer )
+		if ( (1 & l_status) && (v == l_last) && !l_r->trailer )
 			l_last++;
 		}
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -766,9 +811,11 @@ uint32_t	l_last = l_r->nvols + (l_r->trailer ? 0 : 1);
 /*
 **  The passphrase of an encrypted saveset: the first line of the file
 **  VBACKUP_KEY_FILE names (on Linux one only its owner may read).
-**  Returns STS$K_SUCCESS / STS$K_WARN (opened, the TRAILER fails) from
-**  VBK$RD_SETKEY, STS$K_ERROR - the passphrase is wrong, STS$K_FATAL -
-**  there is none to be had.
+**  Returns the result of the WCX interface: 0 - opened (its TRAILER may
+**  fail: read without a catalog), E_BAD_ARCHIVE - the passphrase is wrong,
+**  E_NO_MEMORY - no memory to read the key file, or the passphrase is
+**  right, but no memory for what it opens (VBK$RD_SETKEY), E_EOPEN - there
+**  is none to be had.
 */
 static	int	s_vbkw$unlock	(
 		VBK$RCTX *	a_rctx
@@ -781,8 +828,11 @@ int		l_c, l_status;
 #ifdef	_WIN32
 const WCHAR *	l_wkf = _wgetenv(L"VBACKUP_KEY_FILE");
 
-	if ( !l_wkf || !*l_wkf || !(l_fp = _wfopen(l_wkf, L"rb")) )
-		return	STS$K_FATAL;
+	if ( !l_wkf || !*l_wkf )
+		return	WCX$K_E_EOPEN;
+
+	if ( !(l_fp = _wfopen(l_wkf, L"rb")) )
+		return	(errno == ENOMEM) ? WCX$K_E_NO_MEMORY : WCX$K_E_EOPEN;
 
 	(void) l_kf;
 #else
@@ -790,18 +840,18 @@ const char *	l_env = getenv("VBACKUP_KEY_FILE");
 struct stat	l_st;
 
 	if ( !l_env || !*l_env )
-		return	STS$K_FATAL;
+		return	WCX$K_E_EOPEN;
 
 	snprintf(l_kf, sizeof(l_kf), "%s", l_env);
 
 	if ( !(l_fp = fopen(l_kf, "rb")) )
-		return	STS$K_FATAL;
+		return	(errno == ENOMEM) ? WCX$K_E_NO_MEMORY : WCX$K_E_EOPEN;
 
 	if ( fstat(fileno(l_fp), &l_st) || !S_ISREG(l_st.st_mode) || (l_st.st_mode & (S_IRWXG | S_IRWXO)) )
 		{
 		fclose(l_fp);
 
-		return	STS$K_FATAL;
+		return	WCX$K_E_EOPEN;
 		}
 #endif
 	while ( ((l_c = fgetc(l_fp)) != EOF) && (l_c != '\n') )
@@ -813,10 +863,17 @@ struct stat	l_st;
 	if ( l_n && (l_n < sizeof(l_pass)) && (l_pass [l_n - 1] == '\r') )
 		l_n--;
 
-	l_status = (l_n && (l_n <= VBK$K_PASSMAX)) ? vbk$rd_setkey(a_rctx, l_pass, l_n) : STS$K_FATAL;
+	if ( !l_n || (l_n > VBK$K_PASSMAX) )
+		{
+		vbk$crp_wipe(l_pass, sizeof(l_pass));
+
+		return	WCX$K_E_EOPEN;
+		}
+
+	l_status = vbk$rd_setkey(a_rctx, l_pass, l_n);
 	vbk$crp_wipe(l_pass, sizeof(l_pass));
 
-	return	l_status;
+	return	(l_status == STS$K_ERROR) ? WCX$K_E_BAD_ARCHIVE : (l_status == STS$K_FATAL) ? WCX$K_E_NO_MEMORY : 0;
 }
 
 
@@ -856,9 +913,9 @@ int		l_status;
 		}
 
 	/* Encrypted (format.md 6.10): the passphrase from the key file of VBACKUP_KEY_FILE - the API has no way to ask for one */
-	if ( l_arc->rctx.crypt && (STS$K_SUCCESS != (l_status = s_vbkw$unlock(&l_arc->rctx))) && (l_status != STS$K_WARN) )
+	if ( l_arc->rctx.crypt && (l_status = s_vbkw$unlock(&l_arc->rctx)) )
 		{
-		*a_result = (l_status == STS$K_ERROR) ? WCX$K_E_BAD_ARCHIVE : WCX$K_E_EOPEN;
+		*a_result = l_status;
 		vbk$rd_close(&l_arc->rctx);
 		free(l_arc->zbuf);
 		free(l_arc);
@@ -872,9 +929,25 @@ int		l_status;
 	l_arc->pdpw	= s_pdpw;
 	l_arc->cur	= -1;
 
-	s_vbkw$volumes(l_arc);
+	if ( STS$K_FATAL == s_vbkw$volumes(l_arc) )
+		{
+		*a_result = WCX$K_E_NO_MEMORY;
+		vbk$rd_close(&l_arc->rctx);
+		free(l_arc->zbuf);
+		free(l_arc);
 
-	l_arc->catalog	= s_vbkw$catalog(l_arc);
+		return	NULL;
+		}
+
+	if ( 0 > (l_arc->catalog = s_vbkw$catalog(l_arc)) )
+		{
+		*a_result = WCX$K_E_NO_MEMORY;
+		vbk$rd_close(&l_arc->rctx);
+		free(l_arc->zbuf);
+		free(l_arc);
+
+		return	NULL;
+		}
 
 	vbk$rd_rewind(&l_arc->rctx);
 
@@ -885,7 +958,8 @@ int		l_status;
 
 
 /*
-**  The next file of the stream - no catalog - its FILE record read
+**  The next file of the stream - no catalog - its FILE record read.
+**  E_NO_MEMORY - no memory to read on, or to keep the file: NOMEM set.
 */
 static	int	s_vbkw$streamnext	(
 		VBKW$ARC *	a_arc
@@ -895,6 +969,7 @@ const uint8_t *	l_body;
 uint32_t	l_len;
 uint16_t	l_type;
 VBK$LOC		l_loc = {0};
+int		l_status;
 
 	s_vbkw$entfree(&a_arc->sent);
 	a_arc->shave	= 0;
@@ -909,8 +984,14 @@ VBK$LOC		l_loc = {0};
 			l_type	= VBK$K_RT_FILE;
 			l_loc	= a_arc->lookloc;
 			}
-		else if ( !(1 & vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, &l_loc)) )
+		else if ( !(1 & (l_status = vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, &l_loc))) )
+			{
+			/* No memory to read on (a pipe's TRAILER among it): not a stream cut short */
+			if ( l_status == STS$K_FATAL )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
 			return	WCX$K_E_BAD_DATA;		/* Cut short: no END */
+			}
 
 		a_arc->lost	|= a_arc->rctx.resync;
 
@@ -924,8 +1005,14 @@ VBK$LOC		l_loc = {0};
 		if ( l_type != VBK$K_RT_FILE )
 			continue;
 
-		if ( !(1 & s_vbkw$parse(l_body, l_len, &a_arc->sent)) )
+		/* No memory for its strings: not a FILE record that makes no sense - not left out */
+		if ( !(1 & (l_status = s_vbkw$parse(l_body, l_len, &a_arc->sent))) )
+			{
+			if ( l_status == STS$K_FATAL )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
 			continue;
+			}
 
 		if ( !s_vbkw$nameok(a_arc->sent.path) )
 			{
@@ -945,8 +1032,14 @@ VBK$LOC		l_loc = {0};
 				{
 				size_t	l_new = a_arc->szseen ? (a_arc->szseen * 2) : 256;
 
+				/* Not kept, a further name of it would get no data */
 				if ( !(l_s = realloc(a_arc->seen, l_new * sizeof(VBKW$ENT))) )
-					return	0;
+					{
+					s_vbkw$entfree(&a_arc->sent);
+					a_arc->shave	= 0;
+
+					return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+					}
 
 				a_arc->seen	= l_s;
 				a_arc->szseen	= l_new;
@@ -956,8 +1049,15 @@ VBK$LOC		l_loc = {0};
 			*l_s	= a_arc->sent;
 			l_s->link = NULL;
 
-			if ( (l_s->path = strdup(a_arc->sent.path)) )
-				a_arc->nseen++;
+			if ( !(l_s->path = strdup(a_arc->sent.path)) )
+				{
+				s_vbkw$entfree(&a_arc->sent);
+				a_arc->shave	= 0;
+
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+				}
+
+			a_arc->nseen++;
 			}
 
 		return	0;
@@ -1038,6 +1138,10 @@ static	int	s_vbkw$header	(
 {
 VBKW$ENT *	l_e;
 int		l_status;
+
+	/* No memory to read on, met before: the reading is not taken up again */
+	if ( a_arc->nomem )
+		return	WCX$K_E_NO_MEMORY;
 
 	if ( a_arc->catalog )
 		{
@@ -1428,12 +1532,16 @@ VBK$LOC		l_loc = {0};
 uint32_t	l_len, l_crc = 0, l_dfno, l_n, l_fcrc = 0, l_pos;
 uint64_t	l_off, l_fsize = *a_size;
 uint16_t	l_type, l_tag;
-int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
+int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0, l_status;
 
 	for ( ;; )
 		{
-		if ( !(1 & vbk$rd_next(l_r, &l_type, &l_body, &l_len, &l_loc)) )
+		if ( !(1 & (l_status = vbk$rd_next(l_r, &l_type, &l_body, &l_len, &l_loc))) )
 			{
+			/* No memory to read on: the file is not damaged - and nothing after it can be read */
+			if ( l_status == STS$K_FATAL )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
 			l_damaged = 1;
 			break;
 			}
@@ -1450,7 +1558,11 @@ int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
 				{
 				a_wantfile = 0;
 
-				if ( !(1 & s_vbkw$parse(l_body, l_len, &l_e)) || (l_e.fileno != a_fileno) )
+				/* No memory for its strings: not another file's record */
+				if ( STS$K_FATAL == (l_status = s_vbkw$parse(l_body, l_len, &l_e)) )
+					return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
+				if ( !(1 & l_status) || (l_e.fileno != a_fileno) )
 					{
 					s_vbkw$entfree(&l_e);
 
@@ -1475,8 +1587,9 @@ int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
 					{
 					uint8_t *	l_p = realloc(a_arc->look, l_len);
 
+					/* The FILE record of the next file not kept: the next header would pass it by */
 					if ( !l_p )
-						return	WCX$K_E_NO_MEMORY;
+						return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
 
 					a_arc->look	= l_p;
 					a_arc->looksz	= l_len;
@@ -1500,7 +1613,13 @@ int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0;
 
 		if ( (l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ) )
 			{
-			if ( STS$K_SUCCESS != vbk$data_get(l_type, l_body, l_len, a_arc->zbuf, &l_dfno, &l_off, &l_data, &l_n) )
+			int	l_dget;
+
+			/* No memory to decompress it: not a bad record */
+			if ( STS$K_FATAL == (l_dget = vbk$data_get(l_type, l_body, l_len, a_arc->zbuf, &l_dfno, &l_off, &l_data, &l_n)) )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
+			if ( l_dget != STS$K_SUCCESS )
 				{
 				l_damaged = 1;
 				continue;
@@ -1577,6 +1696,9 @@ VBKW$ENT *	l_e = s_vbkw$current(a_arc), *l_d;
 VBKW$OUT	l_out;
 uint64_t	l_size;
 int		l_status, l_seek = a_arc->catalog;
+
+	if ( a_arc->nomem )
+		return	WCX$K_E_NO_MEMORY;
 
 	if ( !l_e )
 		return	WCX$K_E_NOT_SUPPORTED;
@@ -1703,12 +1825,17 @@ int		l_status, l_seek = a_arc->catalog;
 		const uint8_t *	l_body;
 		uint32_t	l_len;
 		uint16_t	l_type;
+		int		l_rdst = STS$K_SUCCESS;
 
 		/* In a SOLID: past the files before it in there */
 		if ( STS$K_SUCCESS == vbk$rd_seek(&a_arc->rctx, &l_e->loc) )
-			while ( (1 & vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, NULL)) && a_arc->rctx.insolid && !a_arc->rctx.resync
+			while ( (1 & (l_rdst = vbk$rd_next(&a_arc->rctx, &l_type, &l_body, &l_len, NULL))) && a_arc->rctx.insolid && !a_arc->rctx.resync
 				&& ((l_type != VBK$K_RT_FILE) || (s_vbkw$fileno(l_body, l_len) != l_e->fileno)) )
 				;
+
+		/* No memory to read on: the stream does not stand where it should - the next header says it */
+		if ( l_rdst == STS$K_FATAL )
+			a_arc->nomem = 1;
 		}
 
 	return	l_status;

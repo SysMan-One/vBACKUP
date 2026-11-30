@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X01-22"
+#define	__IDENT__	"X.01-26ECO05"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.22.0"
+#define	__REV__		"1.26.5"
 #endif
 
 /*
@@ -30,6 +30,39 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		VBK$OPENMSG: what a saveset not opened is said to be - NOTSAVESET,
+**		NOMEM or OPENIN (TheWorks todo of 29-NOV-2026).
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		VBK$SPECNAME is VBK$SPECNAME() of vbkmsg.c: the standard input is named
+**		as VBK$STDIN_NAMED set it - node::file, when a saveset of another node
+**		comes through it; before, "(standard input)" for those too.  NOTREGULAR:
+**		/EXTRACT of a file that is not a regular one (TheWorks todos of
+**		29-NOV-2026).
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		CATPLACE: a catalog entry whose place does not hold its FILE record,
+**		found by /EXTRACT in the record stream.  NAMELOOKUP: a user or a group
+**		database that fails a lookup by name on a restore.  VBK$SPECNAME: the
+**		standard input ("-") named "(standard input)" in a message
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		CATCOUNT: a catalog that holds another number of entries than the
+**		NENTRIES of its TRAILER.  VBK$ATR_UNAME and VBK$ATR_GNAME give the
+**		error of the lookup; VBK$TTY_CHECK - is there a terminal for
+**		/CONFIRM (TheWorks todos of 29-NOV-2026).
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$ZP_CALL and VBK$ZP_SOLID take a DROP routine: what lets their
+**		argument go when the ring does not run them (TheWorks todo of
+**		29-NOV-2026).
+**
+**	X.01-26		29-NOV-2026	RRL
+**		BADNUM: the column of a qualifier value that $SCAN_FAO refused, and
+**		what is wrong there; it follows IVQUAL.
 **
 **	X01-22		 7-OCT-2026	RRL
 **		NOTINSTREAM: a file of the catalog whose records the stream does not
@@ -224,6 +257,11 @@ enum	{
 	VBACKUP$K_MSG_XATTRSKIP,		/* An extended attribute (a stream) not saved	*/
 	VBACKUP$K_MSG_ZCHECK,			/* A record compressed did not come back	*/
 	VBACKUP$K_MSG_NOTINSTREAM,		/* A file of the catalog not in the stream	*/
+	VBACKUP$K_MSG_BADNUM,			/* ... of IVQUAL: the column, what is wrong	*/
+	VBACKUP$K_MSG_CATCOUNT,			/* The catalog: not NENTRIES entries		*/
+	VBACKUP$K_MSG_CATPLACE,			/* ... an entry whose place does not hold it	*/
+	VBACKUP$K_MSG_NAMELOOKUP,		/* A name of the user database: lookup failed	*/
+	VBACKUP$K_MSG_NOTREGULAR,		/* /EXTRACT: not a regular file			*/
 
 	VBACKUP$K_MSG_MAX
 	};
@@ -330,6 +368,11 @@ enum	{
 #define	VBACKUP$_XATTRSKIP	$VBKSTS(VBACKUP$K_MSG_XATTRSKIP,	STS$K_WARN)
 #define	VBACKUP$_ZCHECK		$VBKSTS(VBACKUP$K_MSG_ZCHECK,		STS$K_WARN)
 #define	VBACKUP$_NOTINSTREAM	$VBKSTS(VBACKUP$K_MSG_NOTINSTREAM,	STS$K_ERROR)
+#define	VBACKUP$_BADNUM		$VBKSTS(VBACKUP$K_MSG_BADNUM,		STS$K_INFO)
+#define	VBACKUP$_CATCOUNT	$VBKSTS(VBACKUP$K_MSG_CATCOUNT,		STS$K_ERROR)
+#define	VBACKUP$_CATPLACE	$VBKSTS(VBACKUP$K_MSG_CATPLACE,		STS$K_WARN)
+#define	VBACKUP$_NAMELOOKUP	$VBKSTS(VBACKUP$K_MSG_NAMELOOKUP,	STS$K_WARN)
+#define	VBACKUP$_NOTREGULAR	$VBKSTS(VBACKUP$K_MSG_NOTREGULAR,	STS$K_ERROR)
 
 /*
 **  A diagnostic is signalled by $VBKMSG: $PUTMSG_FAO of StarLet under the
@@ -344,6 +387,9 @@ enum	{
 #endif
 
 #define	$VBKMSG(a_sts, ...)	vbk$note((int) $PUTMSG_FAO((a_sts), ##__VA_ARGS__))
+
+/* A saveset named in a message: "-" is the standard input - "(standard input)", or the node::file it comes from */
+#define	VBK$SPECNAME(a_spec)	vbk$specname(a_spec)
 
 /*
 **  Every other text the utility makes goes through FAO too - no printf:
@@ -594,11 +640,15 @@ int	vbk$faop	(FILE *a_fp, const char *a_ctl, int a_prmcnt, ...);
 int	vbk$faod	(int a_fd, const char *a_ctl, int a_prmcnt, ...);
 uint32_t vbk$numw	(uint32_t a_w, uint64_t a_v);
 int	vbk$errors	(void);
+const char *	vbk$specname	(const char *a_spec);
+void	vbk$stdin_named	(const char *a_name);
+int	vbk$openmsg	(int a_status, const char *a_spec, int a_err);
 int	vbk$strcpy	(size_t a_bufsz, char *a_buf, const char *a_src);
 int	vbk$upcase	(size_t a_len, const char *a_src, char *a_dst);
 int	vbk$cvttim	(const char *a_str, fao_time_t *a_time);
 int	vbk$match	(const char *a_name, char * const *a_pat, unsigned a_npat);
 int	vbk$confirm	(const char *a_what, const char *a_name);
+int	vbk$tty_check	(void);
 void	vbk$rdevent	(void *a_arg, int a_ev, uint32_t a_vol, uint64_t a_blk);
 int	vbk$mkpath	(const char *a_dir, const char *a_name, uint32_t a_namelen, char *a_out, size_t a_outsz);
 
@@ -629,8 +679,8 @@ int	vbk$atr_owner	(const VBK$OPTS *a_opts, const VBK$ATTR *a_attr, uid_t *a_uid,
 int	vbk$atr_apply	(const VBK$OPTS *a_opts, const char *a_path, int a_fd, const VBK$ATTR *a_attr);
 int	vbk$atr_settimes(const char *a_path, const VBK$ATTR *a_attr);
 int	vbk$atr_setflags(const char *a_path, uint32_t a_flags);
-const char *	vbk$atr_uname	(uint32_t a_uid);
-const char *	vbk$atr_gname	(uint32_t a_gid);
+const char *	vbk$atr_uname	(uint32_t a_uid, int *a_err);
+const char *	vbk$atr_gname	(uint32_t a_gid, int *a_err);
 int	vbk$atr_xtime	(const VBK$ATTR *a_attr, int a_timsrc, fao_time_t *a_time);
 void	vbk$winattr	(uint32_t a_winattr, char *a_buf, size_t a_size);
 
@@ -692,9 +742,10 @@ int	vbk$img_restore	(VBK$OPTS *a_opts);
 struct vbk_zp_t *	vbk$zp_start	(VBK$WCTX *a_wctx, int a_level);
 int	vbk$zp_data	(struct vbk_zp_t *a_zp, uint32_t a_fileno, uint64_t a_off, const uint8_t *a_data, uint32_t a_n);
 int	vbk$zp_record	(struct vbk_zp_t *a_zp, uint16_t a_type, const void *a_body, uint32_t a_len, VBK$LOC *a_loc);
-int	vbk$zp_call	(struct vbk_zp_t *a_zp, void (*a_fn) (void *), void *a_arg);
+int	vbk$zp_call	(struct vbk_zp_t *a_zp, void (*a_fn) (void *), void (*a_drop) (void *), void *a_arg);
 int	vbk$zp_solid	(struct vbk_zp_t *a_zp, const uint8_t *a_raw, uint32_t a_len,
-			 void (*a_fn) (void *a_arg, const uint8_t *a_z, uint32_t a_zlen, uint32_t a_codec), void *a_arg);
+			 void (*a_fn) (void *a_arg, const uint8_t *a_z, uint32_t a_zlen, uint32_t a_codec),
+			 void (*a_drop) (void *a_arg), void *a_arg);
 int	vbk$zp_flush	(struct vbk_zp_t *a_zp);
 void	vbk$zp_stop	(struct vbk_zp_t *a_zp, uint64_t *a_nin, uint64_t *a_nout);
 

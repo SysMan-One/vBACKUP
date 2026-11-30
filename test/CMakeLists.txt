@@ -8,6 +8,22 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-26 : NOMEM sweeps /EXTRACT, the restore /PHYSICAL, vbkx -
+#					VBKXDYN, vbkx linked dynamically, for the shim - and the
+#					WCX plugin through test/wcx_harness (TheWorks todo of
+#					29-NOV-2026).
+#
+#		29-NOV-2026	RRL	X-25 : FAULT, the catalog spool failing, a catalog short of an
+#					entry before the readers, /CONFIRM without a terminal, a base
+#					not resolved, names past 4 KB (TheWorks todos of 29-NOV-2026).
+#
+#		29-NOV-2026	RRL	X-24 : NOMEM, an out-of-memory at every allocation of a save
+#					(TheWorks todo of 29-NOV-2026).
+#
+#		29-NOV-2026	RRL	X-23 : PRESTRESS, the read-ahead under stress (TheWorks 48-102).
+#
+#		29-NOV-2026	RRL	X-22 : SCAN, lib/vbkscn.c against the code it replaced.
+#
 #		27-OCT-2026	CLD	X-21 : The scratch trees under VBACKUP_TESTDIR: TMPDIR at the
 #					time of the configuration, else the build tree - a /tmp
 #					of tmpfs is too small for them on a small board.
@@ -183,3 +199,51 @@ add_test(NAME plugins
 		VBKX=$<TARGET_FILE:vbkx>
 		SCRATCH=${VBACKUP_TESTDIR}/plugins.d
 		sh ${CMAKE_CURRENT_SOURCE_DIR}/plugins.sh)
+
+#	SCAN: the texts of lib/vbkscn.c ($SCAN_FAO) against the old strtoul/strtol/sscanf code, the corpora
+#	of test/scan.c and the /proc/self/mountinfo and /proc/swaps of this machine
+add_executable(scan scan.c)
+target_link_libraries(scan PRIVATE vbkcore vbackup_options)
+add_test(NAME scan COMMAND scan)
+
+#	PRESTRESS: src/vbkpre.c, files passed while the workers read them and their directory given
+#	back at once; a block of it written after its free fails the test (TheWorks 48-102)
+add_executable(prestress prestress.c)
+target_include_directories(prestress PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(prestress PRIVATE vbkcore vbackup_options)
+add_test(NAME prestress COMMAND prestress ${VBACKUP_TESTDIR}/prestress.d)
+
+#	NOMEM: the N-th allocation of a save made to fail (test/nomem.c, by LD_PRELOAD), for every N - the
+#	save must fail and leave no saveset that passes for complete (TheWorks todo of 29-NOV-2026).
+#	Under AddressSanitizer the shim stands in front of its allocator: the paths of failure checked by it too.
+#	vbkx is linked statically, out of the reach of LD_PRELOAD: VBKXDYN is the same source linked
+#	dynamically, for the test only (not installed); the WCX plugin is swept through wcx_harness.
+add_library(nomem MODULE nomem.c)
+target_link_libraries(nomem PRIVATE vbackup_options)
+add_executable(vbkxdyn ${CMAKE_SOURCE_DIR}/tools/vbkx.c)
+target_link_libraries(vbkxdyn PRIVATE vbkcore StarLet::starlet vbackup_options)
+add_test(NAME nomem
+	COMMAND ${CMAKE_COMMAND} -E env
+		VBACKUP=$<TARGET_FILE:vbackup>
+		NOMEM=$<TARGET_FILE:nomem>
+		VBKX=$<TARGET_FILE:vbkxdyn>
+		WCXH=$<TARGET_FILE:wcx_harness>
+		WCX=$<TARGET_FILE:vbkwcx>
+		SCRATCH=${VBACKUP_TESTDIR}/nomem.d
+		sh ${CMAKE_CURRENT_SOURCE_DIR}/nomem.sh)
+
+#	FAULT: the catalog spool of a save failing its writes or its reads (test/fault.c, by LD_PRELOAD), a
+#	catalog short of an entry under its TRAILER (test/catcut.c) before every reader, /CONFIRM without a
+#	terminal, a base not resolved, names larger than 4 KB (TheWorks todos of 29-NOV-2026)
+add_library(fault MODULE fault.c)
+target_link_libraries(fault PRIVATE vbackup_options ${CMAKE_DL_LIBS})
+add_executable(catcut catcut.c)
+target_link_libraries(catcut PRIVATE vbkcore vbackup_options)
+add_test(NAME fault
+	COMMAND ${CMAKE_COMMAND} -E env
+		VBACKUP=$<TARGET_FILE:vbackup>
+		VBKX=$<TARGET_FILE:vbkx>
+		FAULT=$<TARGET_FILE:fault>
+		CATCUT=$<TARGET_FILE:catcut>
+		SCRATCH=${VBACKUP_TESTDIR}/fault.d
+		sh ${CMAKE_CURRENT_SOURCE_DIR}/fault.sh)

@@ -29,6 +29,21 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-26 : The ring of the compression (VBACKUP_ZTHREADS=4) on a saveset
+#						that fails - /dev/full, /SOLID and /NOSOLID, and a pipe closed
+#						in the middle of the save - and on one that completes: under
+#						LeakSanitizer the catalog entries and the groups of small
+#						files it held leaked (status 1, not 2).
+#
+#		29-NOV-2026	RRL	X-25 : The hard link line of /FORMAT=LS wants the mode of the file
+#						(stat -c %A), not a fixed -rw-r--r--: under umask 002 the
+#						check failed with the listing right.
+#
+#		29-NOV-2026	RRL	X-24 : The numbers of X.01-26 ($SCAN_FAO): /BY_OWNER=4294967296
+#						and /VOLUME_SIZE=4GX refused with BADNUM and the column,
+#						a junk VBACKUP_PREFETCH warned of and the save done;
+#						/GROUP_SIZE=010 is still octal 8 (CLI$K_NUM).
+#
 #		27-OCT-2026	CLD	X-23 : The page cache behind the read-ahead is not looked at
 #						when the scratch is on tmpfs: its pages cannot be
 #						dropped (GGW2, X01-25).
@@ -195,7 +210,11 @@ check '! grep -q nodump.txt list.txt' "list: a nodump file was saved"
 $VB x.bck /LIST /FORMAT=LS > ls.txt
 check 'grep -q "^lrwxrwxrwx .* tree/link -> a.txt$" ls.txt' "list /FORMAT=LS: symlink line"
 check 'grep -q "^-rwsr-xr-x .* tree/big.bin$" ls.txt' "list /FORMAT=LS: setuid file line"
-check 'grep -Eq "^-rw-r--r-- +2 .* [0-9]{2}-[0-9]{2}-[0-9]{4} [0-9:]{8} tree/sub/hard -> tree/a.txt$" ls.txt' "list /FORMAT=LS: hard link line"
+#	The mode as ls -l prints it for the file itself: it comes from the umask of the run, not a fixed -rw-r--r--
+l_mode=$(stat -c %A src/tree/sub/hard)
+check 'grep -Eq "^$l_mode +2 .* [0-9]{2}-[0-9]{2}-[0-9]{4} [0-9:]{8} tree/sub/hard -> tree/a.txt$" ls.txt' \
+	"list /FORMAT=LS: hard link line (want mode $l_mode, 2 links)
+$(grep ' tree/sub/hard' ls.txt)"
 
 $VB x.bck /LIST /FULL > full.txt
 check 'grep -q "Checksum:" full.txt' "list /FULL: no checksum"
@@ -478,6 +497,22 @@ if [ -w /dev/full ]; then
 	check '[ $? = 2 ] && grep -q "WRITERR.*errno: 28" full0.log' "a write error without the thread was not reported"
 fi
 
+#	The ring of the compression with a saveset that fails: the catalog entries and the groups of small
+#	files it holds, the entry of the file in hand, all let go (a sanitizer build: LeakSanitizer makes
+#	the status 1, and a use after free stops it); then a pipe closed in the middle, then a save that completes
+mkdir -p zfull && for i in $(seq 1 600); do head -c $((i * 7 % 3000 + 10)) /dev/urandom > zfull/f$i; done
+head -c 700000 /dev/urandom > zfull/big
+if [ -w /dev/full ]; then
+	for l_q in /SOLID /NOSOLID; do
+		VBACKUP_ZTHREADS=4 $VB zfull /dev/full /SAVE_SET /REPLACE /DATA_FORMAT=COMPRESSED $l_q > zfull.log 2>&1
+		l_rc=$?; check '[ $l_rc = 2 ] && grep -q "WRITERR.*errno: 28" zfull.log' "compressed $l_q onto /dev/full: status $l_rc, $(cat zfull.log)"
+	done
+fi
+( trap '' PIPE; VBACKUP_ZTHREADS=4 $VB zfull - /SAVE_SET /DATA_FORMAT=COMPRESSED 2> zpipe.log; echo $? > zpipe.rc ) | head -c 100000 > /dev/null
+check '[ "$(cat zpipe.rc)" = 2 ] && grep -q "WRITERR.*errno: 32" zpipe.log' "compressed into a pipe closed early: status $(cat zpipe.rc), $(cat zpipe.log)"
+VBACKUP_ZTHREADS=4 $VB zfull zfull.bck /DATA_FORMAT=COMPRESSED /VERIFY > zfull.log 2>&1
+l_rc=$?; check '[ $l_rc = 0 ]' "compressed save on 4 threads: status $l_rc, $(cat zfull.log)"
+
 #	Determinism: the same tree saved twice lists the same, attributes and all, but for the date;
 #	the same files recorded in another order make the same journal
 python3 -c 'import os; os.setxattr("src/tree/a.txt", "user.zz", b"2"); os.setxattr("src/tree/a.txt", "user.aa", b"1")' 2>/dev/null
@@ -669,6 +704,21 @@ $VB > /dev/null 2>&1
 check '[ $? = 0 ]' "no parameters: the summary, completion code 0"
 $VB src/tree x2.bck /BLOCK_SIZE=1000 > bs.log 2>&1
 check '[ $? = 2 ] && grep -q IVQUAL bs.log' "/BLOCK_SIZE=1000 accepted"
+
+#	X.01-26: the numbers parsed by $SCAN_FAO - a user ID that wrapped to root and a junk suffix refused with the
+#	column (BADNUM); a junk variable of the environment warned of, the default taken, the save done; /GROUP_SIZE
+#	is CLI$K_NUM, octal to the CLI: 010 is 8, as before
+$VB src/tree x3.bck /BY_OWNER=4294967296 > bn.log 2>&1
+check '[ $? = 2 ] && grep -q "IVQUAL, Value: 4294967296, Qualifier: /BY_OWNER" bn.log && grep -q "BADNUM, Column: 1 - the number is out of range" bn.log && [ ! -e x3.bck ]' "/BY_OWNER=4294967296 not refused at column 1: $(cat bn.log)"
+$VB src/tree x6.bck /GROUP_SIZE=010 > bn.log 2>&1
+l_rc=$?; $VB x6.bck /LIST > x6.lst 2>&1
+check '[ $l_rc = 0 ] && grep -q "^Group size: *8$" x6.lst' "/GROUP_SIZE=010 is not 8 any more: $(cat bn.log; grep -i group x6.lst)"
+rm -f x6.bck*
+$VB src/tree x4.bck /VOLUME_SIZE=4GX > bn.log 2>&1
+check '[ $? = 2 ] && grep -q "BADNUM, Column: 2 - junk after the value" bn.log' "/VOLUME_SIZE=4GX not refused at column 2: $(cat bn.log)"
+VBACKUP_PREFETCH=4x $VB src/tree x5.bck > bn.log 2>&1
+check '[ $? = 0 ] && grep -q "VBACKUP_PREFETCH=\"4x\": column 2" bn.log && [ -s x5.bck ]' "VBACKUP_PREFETCH=4x: no warning, or no save: $(cat bn.log)"
+rm -f x5.bck
 
 #	The words of the command: a third parameter, qualifiers glued to one, wildcards, .sav
 $VB src/tree w1.sav .log > w1.log 2>&1
