@@ -2181,13 +2181,17 @@ pipe or a saveset without a catalog it is found by reading. The data is
 checked against the file CRC (CRCERR).
 
 A name that is not in the saveset gives NOTFOUND; a file that is not
-regular gives UNSUPP. An existing output file is kept (FILEEXISTS) unless
+regular (a directory, a symbolic link, a device, the second name of a hard
+link) gives NOTREGULAR, an error: nothing
+is extracted, and the exit status is 2. An existing output file is kept (FILEEXISTS) unless
 `/REPLACE` is given. A name the catalog has whose record cannot be had at
 the place the catalog gives (a damaged saveset, a lost block, a missing
 volume) is searched for in the whole record stream: found there with
 nothing lost, it is extracted and CATPLACE says the catalog was wrong; not
 found, it is FILLOST (blocks or a volume were lost) or NOTINSTREAM - not
-NOTFOUND. A file the saveset ends in the middle of (or whose records stop
+NOTFOUND. The same when the place is a SOLID record (a group of small
+files) that does not hold the file, even when the file is in one of the
+SOLID records that follow it. A file the saveset ends in the middle of (or whose records stop
 before its end) is FILDAMAGED: the output is incomplete.
 
 **Example**
@@ -2667,7 +2671,10 @@ database are (a group of thousands of members takes more than 4 KB: before
 X.01-26 its files were saved without the group name). A name the database
 fails to look up on a restore - an error, such as EIO of an LDAP server
 that cannot be reached, not "no such name" - is said once for that name
-(NAMELOOKUP), and its files get the numeric id saved.
+(NAMELOOKUP), and its files get the numeric id saved. On a save, an id
+whose name the database fails to give is said once for that id (NAMELOOKUP,
+UID or GID), and its files are saved with the number only: a restore cannot
+map them by name.
 
 **Example**
 
@@ -2779,7 +2786,9 @@ With savesets and no output specifier, rebuilds the journal from their
 catalogs: every entry with the status OK and inode data (X01-02 or later)
 gives a file state, the later saveset winning. A saveset without a
 TRAILER is skipped (NOTRAILER); entries without inode data are counted
-(NOINODE).
+(NOINODE). A saveset from a pipe (`-`, or *node*`::`*file*) is read
+through to its end, its catalog kept as it comes; it is recorded only when
+its TRAILER has come, as `(standard input)` or *node*`::`*file*.
 
 `/RECORD` cannot be combined with `/PHYSICAL`.
 
@@ -3379,7 +3388,10 @@ its entry gives did not lead to its FILE record: the place is not in the
 saveset, or another record is there. The whole record stream was searched,
 as for a saveset without a catalog, and the file was found and extracted
 (checked as always: CRCERR; unless the output is refused, FILEEXISTS or
-OPENOUT), with no block lost on the way: the catalog entry is wrong. A file not found by that search is FILLOST (blocks or a
+OPENOUT), with no block lost on the way: the catalog entry is wrong. The
+same when the place is a SOLID record that does not hold the file and the
+file was found in a later SOLID record. When the file found is not a regular
+one, NOTREGULAR comes before CATPLACE, and nothing is extracted. A file not found by that search is FILLOST (blocks or a
 volume were lost) or NOTINSTREAM, without CATPLACE.
 
 **User Action:** Check the extracted file; verify the saveset with
@@ -3929,6 +3941,8 @@ left the volume out (its own MISSVOL).
 
 **NAMELOOKUP**, User|Group: *name*, errno: *n* - cannot be looked up (*reason*): the numeric id saved is used
 
+**NAMELOOKUP**, UID|GID: *id*, errno: *n* - cannot be looked up (*reason*): its files are taken by the numeric id only, without the name
+
 **Facility:** VBACKUP. **Severity:** Warning.
 
 **Explanation:** A restore with `/OWNER=ORIGINAL` looks the owner and the
@@ -3939,8 +3953,15 @@ for 16 MB. The files of that name get the numeric id saved, as when the
 name is unknown here. It is said once for each name, and the name is not
 asked again; for want of memory it is NOMEM instead.
 
+The second form is of a save: the name of the owner (UID) or the group
+(GID) of a file could not be had for the same reason. The file is saved
+(or, by a copy of files, taken) with the number only, as a file whose id has no name; `/LIST /FULL` shows
+`?` for the name. It is said once for each id.
+
 **User Action:** Mend the database (`getent passwd` *name*), and restore
 again those files whose numeric ids are wrong here; or give `/OWNER=`*user*.
+After a save, mend the database (`getent passwd` *id*) and save again if
+the names are needed on a restore.
 
 ---
 
@@ -4057,7 +4078,8 @@ display it; success is shown by COMPLETED and the exit status 0.
 The name must be exact, as `/LIST` shows it, without wildcards. A file an
 incremental saveset only lists as present (saved in an earlier one) is not
 in it either. A name the catalog has with a place, but the record stream
-does not, is NOTINSTREAM or FILLOST instead (see CATPLACE).
+does not, is NOTINSTREAM or FILLOST instead (see CATPLACE); a file that is
+not a regular one, NOTREGULAR.
 
 **User Action:** List the saveset and give the stored name.
 
@@ -4127,6 +4149,24 @@ what can be restored and make a new saveset.
 
 ---
 
+**NOTREGULAR**, File: *name* - *reason*: nothing extracted
+
+**Facility:** VBACKUP. **Severity:** Error.
+
+**Explanation:** `/EXTRACT` names a directory, a symbolic link, a device or
+another file that has no contents to write out (*reason* `is not a regular
+file - /EXTRACT writes out the contents of a regular file only`), or the
+second name of a hard link, whose contents are stored under its first name
+(`is a hard link: its contents are stored under` *first name* `- extract
+that name`). Nothing is extracted, and the exit status is 2. Before
+X.01-26 this was UNSUPP followed by NOTFOUND.
+
+**User Action:** For a hard link, extract its first name. Restore anything
+else with a selection instead, for example `vbackup home.bck /tmp/out
+/SELECT=`*name*.
+
+---
+
 **NOTSAVESET**, File: *file* - is not a saveset
 
 **Facility:** VBACKUP. **Severity:** Error.
@@ -4137,8 +4177,9 @@ is not one; or the input of a copy of a saveset does not begin with the
 volume header of volume 1. A VBACKUP, vbkx or plugin before X01-21 says
 it of a saveset of format version 3, one written with compression by
 X01-21 or later without `/NOSOLID` (see `/SOLID`); before X01-14, of one
-of version 2 (`/PARITY=2` or more). With *node*`::`*file* the file is `-`: VBACKUP
-there sent nothing, and its messages above say why.
+of version 2 (`/PARITY=2` or more). With *node*`::`*file* the file is
+*node*`::`*file* (`-` before X.01-26): VBACKUP there sent nothing, or not a
+saveset, and its messages above say why. From a pipe it is `(standard input)`.
 
 **User Action:** Give the first volume of one saveset. For a saveset of
 version 3 or 2, use VBACKUP X01-21 or later; for an older reader, save
@@ -4549,7 +4590,10 @@ that is wanted.
 `compare`, `extract`, `copy`, `rebuild of the journal` or `copy of a
 saveset`. The standard input and output are shown as `(standard input)`
 and `(standard output)`; the output of a restore `/ORIGINAL` as `(where
-its files came from)`; a saveset on another node as *node*`::`*file*. When
+its files came from)`; a saveset on another node as *node*`::`*file*. The
+other messages that name a saveset name them so too: a saveset of another
+node, which comes through the standard input, is *node*`::`*file* there as
+well (CATCOUNT, NOTRAILER, NOTSAVESET, MISSVOL, WRONGKEY, ...). When
 several input specifications are given, all are shown as they were
 given. Displayed without `/LOG`; a listing does not display it. VBACKUP on
 another node displays its own STARTED, with the operation `copy of a
@@ -4602,8 +4646,9 @@ an older saveset.
 
 **Explanation:** A file of a type that cannot be made here was not restored:
 `an unknown file type`; `a special file` that could not be created (a device
-file restored by a user other than root, a socket); or, for `/EXTRACT`,
-`anything but a regular file`.
+file restored by a user other than root, a socket). `/EXTRACT` of a file
+that is not a regular one is NOTREGULAR (before X.01-26, UNSUPP `anything
+but a regular file` and then NOTFOUND).
 
 On Windows every FIFO, socket and device of a Linux saveset is said so
 (errno 40, Function not implemented): Windows has no such files.

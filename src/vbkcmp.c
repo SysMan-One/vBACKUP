@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKCMP"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -27,6 +27,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		OPENIN and NOTSAVESET name a pipe as the other messages do:
+**		"(standard input)", or node::file when a saveset of another node comes
+**		through it (VBK$SPECNAME); CATCOUNT and UNNAMED too, through it
+**		(TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		The standard input is named "(standard input)" in CATCOUNT and
@@ -500,8 +506,8 @@ int		l_status, l_scat = 0, l_shole = 0;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_cmp->rctx, a_saveset, vbk$rdevent, (void *) a_saveset))) )
 		{
-		l_status = (l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, a_saveset)
-						    : $VBKMSG(VBACKUP$_OPENIN, a_saveset, l_cmp->rctx.err, strerror(l_cmp->rctx.err));
+		l_status = (l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(a_saveset))
+						    : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(a_saveset), l_cmp->rctx.err, strerror(l_cmp->rctx.err));
 		free(l_cmp->buf);
 		free(l_cmp);
 

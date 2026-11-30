@@ -55,6 +55,18 @@
 **		up with a buffer that grows on ERANGE (VBKATR) (TheWorks todos of
 **		29-NOV-2026).
 **
+**		A saveset of another node read through the standard input (node::file
+**		as the input, and the read back of /VERIFY of a save to node::file) is
+**		named node::file in the messages that name the standard input
+**		(VBK$STDIN_NAMED); 08691d3 made them say "(standard input)".  In the
+**		modules (X.01-26 not yet released): OPENIN, NOTSAVESET, MISSVOL,
+**		WRONGVOL and WRONGKEY name a pipe so too; the journal rebuild from a
+**		pipe reads its catalog as it comes (VBKJNL); a save whose lookup of
+**		the name of an owner or a group fails with an error says it once
+**		(NAMELOOKUP, VBKATR); /EXTRACT of a file that is not a regular one is
+**		NOTREGULAR alone, and a catalog place in a SOLID that does not hold
+**		the file is CATPLACE (VBKRST) (TheWorks todos of 29-NOV-2026).
+**
 **		In the modules (this one unchanged, X.01-26 not yet released):
 **		/EXTRACT of a name whose catalog place cannot be reached searches the
 **		record stream (CATPLACE when found there, nothing lost), and one the
@@ -1255,7 +1267,11 @@ size_t		l_cmdlen = 0;
 	vbk$strcpy(sizeof(l_outwords), l_outwords, l_opts.output);
 
 	if ( (l_opts.ninput == 1) && vbk$rsh_parse(l_opts.input [0], l_rinnode, sizeof(l_rinnode), &l_rinfile) )
+		{
+		/* The messages name the saveset where it is, not the pipe it comes through */
+		vbk$stdin_named(l_inwords);
 		l_opts.input [0] = l_dash;
+		}
 
 	if ( vbk$rsh_parse(l_opts.output, l_routnode, sizeof(l_routnode), &l_routfile) )
 		{
@@ -1306,7 +1322,7 @@ size_t		l_cmdlen = 0;
 	if ( (l_opts.op == VBACKUP$K_OP_EXTRACT) || (l_opts.op == VBACKUP$K_OP_COMPARE) || (l_opts.op == VBACKUP$K_OP_LIST) )
 		if ( (l_status != STS$K_SUCCESS) || (l_opts.ninput != 1) )
 			{
-			$VBKMSG(VBACKUP$_NOTSAVESET, l_opts.input [0]);
+			$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_opts.input [0]));
 			__cli$cleanup(l_clictx);
 
 			return	VBACKUP$K_EXIT_ERROR;
@@ -1496,7 +1512,7 @@ size_t		l_cmdlen = 0;
 		default:
 			/* An input given that is not there: said by its name, not as a missing parameter */
 			if ( !l_opts.output [0] && (l_status == STS$K_ERROR) )
-				$VBKMSG(VBACKUP$_OPENIN, l_opts.input [0], ENOENT, strerror(ENOENT));
+				$VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_opts.input [0]), ENOENT, strerror(ENOENT));
 			else if ( !l_opts.output [0] )
 				$VBKMSG(VBACKUP$_NOPARAM, "output specification");
 			else	$VBKMSG(VBACKUP$_IVOP, "the input does not exist - and for a save the output must be named .bck or .sav, or /SAVE_SET given");
@@ -1514,6 +1530,7 @@ size_t		l_cmdlen = 0;
 
 		if ( 1 & vbk$rsh_open(l_routnode, l_routfile, 0, 0, &l_vpid) )
 			{
+			vbk$stdin_named(l_outwords);
 			vbk$compare(&l_opts, "-");
 			vbk$rsh_close(l_routnode, 0, 0, l_vpid);
 			}

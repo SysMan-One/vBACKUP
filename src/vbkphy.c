@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPHY"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -41,6 +41,11 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		NOTSAVESET, OPENIN and PHYSNOTPHYS of a saveset name a pipe as the
+**		other messages do: "(standard input)", or node::file (VBK$SPECNAME)
+**		(TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		/proc/self/mountinfo and /proc/swaps parsed by $SCAN_FAO of StarLet
@@ -521,7 +526,7 @@ uint16_t	l_type, l_tag;
 int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_hascrc = 0;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, l_spec) : $VBKMSG(VBACKUP$_OPENIN, l_spec, l_rctx.err, strerror(l_rctx.err));
+		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec)) : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )
@@ -542,7 +547,7 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 		{
 		vbk$rd_close(&l_rctx);
 
-		return	$VBKMSG(VBACKUP$_PHYSNOTPHYS, l_spec);
+		return	$VBKMSG(VBACKUP$_PHYSNOTPHYS, VBK$SPECNAME(l_spec));
 		}
 
 	/* The output: a device - every guard - or an image file */

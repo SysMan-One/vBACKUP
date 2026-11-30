@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKIMG"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -43,6 +43,11 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		NOTSAVESET, OPENIN, IMGNOTIMG and IMGUNSUPP name a pipe as the other
+**		messages do: "(standard input)", or node::file (VBK$SPECNAME)
+**		(TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		The attributes of the root short of memory (VBK$ATR_GET STS$K_FATAL,
@@ -585,7 +590,7 @@ const char *	l_spec = a_opts->input [0];
 int		l_image = 0, l_status, l_fd;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, l_spec) : $VBKMSG(VBACKUP$_OPENIN, l_spec, l_rctx.err, strerror(l_rctx.err));
+		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec)) : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )
@@ -619,14 +624,14 @@ int		l_image = 0, l_status, l_fd;
 		{
 		free(l_rootb);
 
-		return	$VBKMSG(VBACKUP$_IMGNOTIMG, l_spec);
+		return	$VBKMSG(VBACKUP$_IMGNOTIMG, VBK$SPECNAME(l_spec));
 		}
 
 	vbk$strcpy(sizeof(l_out), l_out, a_opts->output);
 
 	/* The device: as for /PHYSICAL - /REPLACE, not mounted, not busy, YES; and it must hold the files */
 	if ( !s_vbk$mkfsargs(l_fstype, l_label, l_uuid, l_out, l_argv, l_buf) )
-		l_status = $VBKMSG(VBACKUP$_IMGUNSUPP, l_spec, l_fstype);
+		l_status = $VBKMSG(VBACKUP$_IMGUNSUPP, VBK$SPECNAME(l_spec), l_fstype);
 	else if ( a_opts->confirm )
 		l_status = $VBKMSG(VBACKUP$_CONFQUAL, "IMAGE", "CONFIRM");
 	else if ( stat(l_out, &l_st) )

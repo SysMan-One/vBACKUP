@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKMSG"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -19,6 +19,15 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		VBK$SPECNAME, VBK$STDIN_NAMED: the name of the standard input in a
+**		message - node::file when a saveset of another node comes through it
+**		(before, "(standard input)").  NAMELOOKUP: what is done instead is a
+**		parameter - a save keeps the numeric id only.  NOTREGULAR: /EXTRACT of
+**		a file that is not a regular one, or of the second name of a hard link
+**		(before, UNSUPP and then NOTFOUND).  VBK$RDEVENT: MISSVOL and WRONGVOL
+**		name a pipe by VBK$SPECNAME (TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		CATPLACE: /EXTRACT found a FILE record by reading the whole record
@@ -216,7 +225,8 @@ static	EMSG_RECORD	s_msgtab [] = {
 	$VBKREC(VBACKUP$_BADNUM,	"BADNUM, Column: !UL - !AZ"),
 	$VBKREC(VBACKUP$_CATCOUNT,	"CATCOUNT, Saveset: !AZ - its catalog holds !UQ entries, its trailer counts !UQ: the catalog is damaged or incomplete"),
 	$VBKREC(VBACKUP$_CATPLACE,	"CATPLACE, File: !AZ - its record was not at the place its catalog entry gives: it was found by reading the whole record stream"),
-	$VBKREC(VBACKUP$_NAMELOOKUP,	"NAMELOOKUP, !AZ: !AZ, errno: !SL - cannot be looked up (!AZ): the numeric id saved is used")
+	$VBKREC(VBACKUP$_NAMELOOKUP,	"NAMELOOKUP, !AZ: !AZ, errno: !SL - cannot be looked up (!AZ): !AZ"),
+	$VBKREC(VBACKUP$_NOTREGULAR,	"NOTREGULAR, File: !AZ - !AZ: nothing extracted")
 	};
 
 static	EMSG_RECORD_DESC	s_msgdsc = {
@@ -281,6 +291,31 @@ void	vbk$warned	(void)
 int	vbk$errors	(void)
 {
 	return	s_errors;
+}
+
+/*
+**  The name of the standard input in a message: "(standard input)", or what
+**  VBK$STDIN_NAMED made it - node::file, a saveset of another node read
+**  through a pipe (VBKRSH.C).  NULL or "" - "(standard input)" again.
+*/
+static	const char *	s_stdinname = "(standard input)";
+
+void	vbk$stdin_named	(
+	const	char *		a_name
+			)
+{
+	s_stdinname = (a_name && *a_name) ? a_name : "(standard input)";
+}
+
+/*
+**  A saveset as a message names it: "-" is the standard input, named as
+**  above; any other name as it is
+*/
+const char *	vbk$specname	(
+	const	char *		a_spec
+			)
+{
+	return	strcmp(a_spec, "-") ? a_spec : s_stdinname;
 }
 
 /*
@@ -693,11 +728,11 @@ const char *	l_spec = (const char *) a_arg;
 			break;
 
 		case	VBK$K_EV_MISSVOL:
-			$VBKMSG(VBACKUP$_MISSVOL, a_vol, l_spec);
+			$VBKMSG(VBACKUP$_MISSVOL, a_vol, VBK$SPECNAME(l_spec));
 			break;
 
 		case	VBK$K_EV_WRONGVOL:
-			$VBKMSG(VBACKUP$_WRONGVOL, a_vol, l_spec);
+			$VBKMSG(VBACKUP$_WRONGVOL, a_vol, VBK$SPECNAME(l_spec));
 			break;
 
 		case	VBK$K_EV_BADREC:

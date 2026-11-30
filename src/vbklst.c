@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKLST"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -23,6 +23,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		OPENIN, NOTSAVESET and NOCATALOG name a pipe as the other messages
+**		do; a saveset of another node is node::file in them, and in CATCOUNT
+**		and NOTRAILER (VBK$SPECNAME) (TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		The standard input is named "(standard input)" in CATCOUNT and
@@ -475,9 +480,9 @@ int		l_status;
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
 		{
 		if ( l_status == STS$K_WARN )
-			return	$VBKMSG(VBACKUP$_NOTSAVESET, l_spec);
+			return	$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec));
 
-		return	$VBKMSG(VBACKUP$_OPENIN, l_spec, l_rctx.err, strerror(l_rctx.err));
+		return	$VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
 		}
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
@@ -508,7 +513,7 @@ int		l_status;
 			$VBKMSG(VBACKUP$_NOTRAILER, VBK$SPECNAME(l_spec));
 
 		if ( !l_rctx.isstream )
-			$VBKMSG(VBACKUP$_NOCATALOG, l_spec);
+			$VBKMSG(VBACKUP$_NOCATALOG, VBK$SPECNAME(l_spec));
 		s_vbk$fromstream(&l_lst, &l_rctx);
 		}
 

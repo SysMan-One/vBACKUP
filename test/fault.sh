@@ -35,7 +35,17 @@
 #			  FILDAMAGED; a restore whose lookups by name fail (EIO)
 #			  says it once for each name and completes with a warning
 #			  (run as a user other than root, the ids are the user's
-#			  own either way), ENOENT says nothing.
+#			  own either way), ENOENT says nothing;
+#			- (TheWorks todos of 29-NOV-2026) a saveset of another
+#			  node (node::file, through a stand-in for ssh) is named
+#			  node::file in CATCOUNT, not "(standard input)"; a pipe is
+#			  "(standard input)" in NOTSAVESET, MISSVOL, WRONGKEY; the
+#			  journal rebuild from a pipe records its files (one cut
+#			  short: NOTRAILER, nothing); a save whose lookups by id
+#			  fail (EIO) says NAMELOOKUP once for each id; /EXTRACT of
+#			  a directory is NOTREGULAR alone (status 2); a catalog
+#			  place in the first SOLID of a chain, the file in a later
+#			  one (test/catcut.c -chain): CATPLACE.
 #
 #	DESCRIPTION:	VBACKUP, VBKX name the images, FAULT the shim, CATCUT
 #			the tool, SCRATCH a directory the script may fill and
@@ -50,6 +60,9 @@
 #		29-NOV-2026	RRL	X-01 : Initial version (TheWorks todos of 29-NOV-2026).
 #		29-NOV-2026	RRL	X-02 : CATCOUNT of a pipe, /EXTRACT of an entry misplaced, NAMELOOKUP
 #						(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+#		29-NOV-2026	RRL	X-03 : node::file in CATCOUNT, a pipe in NOTSAVESET, MISSVOL, WRONGKEY,
+#						the journal rebuild from a pipe, NAMELOOKUP of a save, NOTREGULAR,
+#						CATPLACE in a SOLID chain (TheWorks todos of 29-NOV-2026).
 #
 #---
 
@@ -341,5 +354,125 @@ FAULT_NAMERR=2 FAULT_HIT=hit LD_PRELOAD=$SHIM $VB pw.bck lk2 /OWNER=ORIGINAL > l
 l_rc=$?
 check '[ $l_rc = 0 ] && [ -f hit ] && ! grep -q -E "NAMELOOKUP|NOMEM" lk2.log && [ "$(stat -c %u:%g lk2/src/d2/big)" = "$(id -u):$(id -g)" ]' \
 	"a restore whose lookups by name say ENOENT: status $l_rc, $(grep -- '-[EWF]-' lk2.log | head -2)"
+
+#
+#	7. A saveset of another node, a pipe: named as they are
+#
+mkdir -p rshbin && ln -sf "$VB" rshbin/vbackup
+printf '#!/bin/sh\nshift\nPATH=%s:$PATH exec sh -c "$1"\n' "$S/rshbin" > fakessh && chmod +x fakessh
+
+rm -rf rr1
+VBACKUP_RSH=$S/fakessh $VB "node::$S/cut.bck" rr1 > rr1.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "CATCOUNT, Saveset: node::$S/cut.bck - " rr1.log && ! grep -q "standard input" rr1.log' \
+	"a restore of a short catalog from node::file: status $l_rc, $(grep -- '-[EWF]-' rr1.log | head -2)"
+
+VBACKUP_RSH=$S/fakessh $VB "node::$S/cut.bck" /COMPARE > rc1.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "CATCOUNT, Saveset: node::$S/cut.bck - " rc1.log && ! grep -q "standard input" rc1.log' \
+	"/COMPARE of a short catalog from node::file: status $l_rc, $(grep -- '-[EWF]-' rc1.log | head -2)"
+
+rm -f rj.jnl
+VBACKUP_RSH=$S/fakessh $VB "node::$S/cut.bck" /RECORD /JOURNAL=$S/rj.jnl > rj.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "CATCOUNT, Saveset: node::$S/cut.bck - " rj.log && ! grep -q "standard input" rj.log' \
+	"the journal rebuild of a short catalog from node::file: status $l_rc, $(grep -- '-[EWF]-' rj.log | head -2)"
+
+head -c 70000 /dev/urandom > junk
+VBACKUP_RSH=$S/fakessh $VB "node::$S/junk" /LIST > rn.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "NOTSAVESET, File: node::$S/junk - " rn.log' "/LIST of node::file that is no saveset: status $l_rc, $(grep -- '-[EWF]-' rn.log | head -2)"
+
+cat junk | $VB - /LIST > pn.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "NOTSAVESET, File: (standard input) - " pn.log' "/LIST of a pipe that is no saveset: status $l_rc, $(grep -- '-[EWF]-' pn.log | head -2)"
+
+# A pipe of the volumes, the second left out: MISSVOL names the pipe
+rm -rf pv
+cat k-vols.bck k-vols.bck.003 | $VB - pv > pv.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "MISSVOL, Volume: 2, Saveset: (standard input) - " pv.log' "a pipe short of a volume: status $l_rc, $(grep -- '-[EWF]-' pv.log | head -2)"
+
+printf 'another passphrase\n' > key2 && chmod 600 key2
+cat k-crypt.bck | VBACKUP_KEY_FILE=$S/key2 $VB - /LIST > pk.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "WRONGKEY, Saveset: (standard input) - " pk.log' "a pipe with a wrong passphrase: status $l_rc, $(grep -- '-[EWF]-' pk.log | head -2)"
+
+#
+#	8. The journal rebuild from a pipe: the files recorded as from the file itself
+#
+rm -f jf.jnl jp.jnl jc.jnl
+$VB good.bck /RECORD /JOURNAL=$S/jf.jnl > jf.log 2>&1
+l_frc=$?
+cat good.bck | $VB - /RECORD /JOURNAL=$S/jp.jnl > jp.log 2>&1
+l_rc=$?
+l_nf=$(grep -o 'RECORDED, Files: [0-9]*' jf.log)
+check '[ $l_frc = 0 ] && [ $l_rc = 0 ] && [ -n "$l_nf" ] && [ "$l_nf" != "RECORDED, Files: 0" ] && grep -q "$l_nf," jp.log && ! grep -q -- "-[EWF]-" jp.log \
+	&& $VB /JOURNAL=$S/jp.jnl /LIST | grep -q "(standard input)"' "the journal rebuild from a pipe: status $l_rc, $l_nf from the file, $(grep -E -- '-[EWF]-|RECORDED' jp.log | head -2)"
+
+cat cut.bck | $VB - /RECORD /JOURNAL=$S/jc.jnl > jc.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "CATCOUNT, Saveset: (standard input) - " jc.log' "the journal rebuild of a short catalog from a pipe: status $l_rc, $(grep -- '-[EWF]-' jc.log | head -2)"
+
+rm -f jt.jnl
+head -c 100000 good.bck | $VB - /RECORD /JOURNAL=$S/jt.jnl > jt.log 2>&1
+l_rc=$?
+check '[ $l_rc = 1 ] && grep -q "NOTRAILER, Saveset: (standard input) - " jt.log && grep -q "RECORDED, Files: 0," jt.log' \
+	"the journal rebuild from a pipe cut short: status $l_rc, $(grep -E -- '-[EWF]-|RECORDED' jt.log | head -2)"
+
+#
+#	9. The lookups by id of a save failing (EIO of an LDAP): said once for each id, the file saved by the number
+#
+rm -f id.bck hit
+FAULT_IDERR=5 FAULT_HIT=hit LD_PRELOAD=$SHIM $VB src id.bck > id.log 2>&1
+l_rc=$?
+check '[ $l_rc = 1 ] && [ -f hit ] && [ "$(grep -c "NAMELOOKUP, UID: $(id -u), errno: 5 " id.log)" = 1 ] && [ "$(grep -c "NAMELOOKUP, GID: $(id -g), errno: 5 " id.log)" = 1 ] \
+	&& [ "$(grep -c NAMELOOKUP id.log)" = 2 ] && $VB id.bck /LIST /FULL | grep -q -F "Owner: ?:? ($(id -u),$(id -g))"' \
+	"a save whose lookups by id fail: status $l_rc, $(grep -- '-[EWF]-' id.log | head -3), $($VB id.bck /LIST /FULL 2>&1 | grep -m1 Owner)"
+
+rm -f id2.bck hit
+FAULT_IDERR=2 FAULT_HIT=hit LD_PRELOAD=$SHIM $VB src id2.bck > id2.log 2>&1
+l_rc=$?
+check '[ $l_rc = 0 ] && [ -f hit ] && ! grep -q -E "NAMELOOKUP|NOMEM" id2.log' "a save whose lookups by id say ENOENT: status $l_rc, $(grep -- '-[EWF]-' id2.log | head -2)"
+
+#
+#	10. /EXTRACT of a directory: NOTREGULAR alone; a place in a SOLID chain that is not the file's: CATPLACE
+#
+$VB good.bck /EXTRACT=src/d0 > xd.out 2> xd.log
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "NOTREGULAR, File: src/d0 " xd.log && [ "$(grep -c -- "-[EWF]-" xd.log)" = 1 ] && [ ! -s xd.out ]' \
+	"/EXTRACT of a directory: status $l_rc, $(grep -- '-[EWF]-' xd.log)"
+
+# The second name of a hard link: its contents are under the first name - said so
+mkdir -p hl && echo linked > hl/a && ln hl/a hl/b
+$VB hl hl.bck > hl.log 2>&1
+$VB hl.bck /EXTRACT=hl/b > xh.out 2> xh.log
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "NOTREGULAR, File: hl/b - is a hard link: its contents are stored under hl/a " xh.log && [ ! -s xh.out ]' \
+	"/EXTRACT of the second name of a hard link: status $l_rc, $(grep -- '-[EWF]-' xh.log)"
+
+# Small files of text: several SOLIDs one after the other (256 KB each), the last file in a later one than the first
+mkdir -p sol/t
+for i in $(seq 1 90); do seq 1 1500 | sed "s/^/line $i /" > sol/t/f$(printf %03d $i); done
+$VB sol so.bck /DATA_FORMAT=COMPRESSED > so.log 2>&1
+l_rc=$?
+$CUT -chain so.bck sc.bck > sc.log 2>&1
+l_crc=$?
+check '[ $l_rc = 0 ] && [ $l_crc = 0 ] && [ -s sc.bck ]' "catcut -chain: save $l_rc, $(cat so.log sc.log | grep -v -- '-I-' | head -2)"
+
+$VB so.bck /EXTRACT=sol/t/f090 > xs0.out 2> xs0.log
+l_rc=$?
+check '[ $l_rc = 0 ] && cmp -s xs0.out sol/t/f090 && ! grep -q -- "-[EWF]-" xs0.log' "/EXTRACT from a SOLID, the catalog whole: status $l_rc, $(grep -- '-[EWF]-' xs0.log)"
+
+$VB sc.bck /EXTRACT=sol/t/f090 > xs.out 2> xs.log
+l_rc=$?
+check '[ $l_rc = 1 ] && grep -q "CATPLACE, File: sol/t/f090 " xs.log && cmp -s xs.out sol/t/f090' "/EXTRACT of a place in a SOLID chain that is not the file's: status $l_rc, $(grep -- '-[EWF]-' xs.log)"
+
+# ... the others kept their places, in the first SOLID and in a later one: nothing said
+for l_f in sol/t/f001 sol/t/f089; do
+	$VB sc.bck /EXTRACT=$l_f > xs1.out 2> xs1.log
+	l_rc=$?
+	check '[ $l_rc = 0 ] && cmp -s xs1.out $l_f && ! grep -q -- "-[EWF]-" xs1.log' "/EXTRACT of $l_f, its place right: status $l_rc, $(grep -- '-[EWF]-' xs1.log)"
+done
 
 tap_end

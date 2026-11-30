@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKKEY"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -32,6 +32,11 @@
 **  CREATION DATE:  5-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$KEY_UNLOCK: the prompt, NOKEY and WRONGKEY name a pipe as the
+**		other messages do: "(standard input)", or node::file (VBK$SPECNAME);
+**		before, "-" (TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		VBACKUP_KDFITER parsed by VBK$SCN_ENV ($SCAN_FAO of StarLet 1.9.1),
@@ -431,14 +436,15 @@ int	vbk$key_unlock	(
 	const	char *		a_spec
 			)
 {
-const char *	l_pass;
+const char *	l_pass, *l_name = VBK$SPECNAME(a_spec);
 size_t		l_plen;
 int		l_status;
 
 	if ( !a_rctx->crypt )
 		return	STS$K_SUCCESS;
 
-	if ( !(1 & vbk$key_get(a_opts, a_spec, 0, &l_pass, &l_plen)) )
+	/* A pipe is named as the other messages name it: "(standard input)", node::file */
+	if ( !(1 & vbk$key_get(a_opts, l_name, 0, &l_pass, &l_plen)) )
 		return	STS$K_ERROR;
 
 	if ( STS$K_ERROR == (l_status = vbk$rd_setkey(a_rctx, l_pass, l_plen)) )
@@ -446,7 +452,7 @@ int		l_status;
 		/* Not kept: the next saveset of the command may be asked for again */
 		vbk$key_wipe();
 
-		return	$VBKMSG(VBACKUP$_WRONGKEY, a_spec);
+		return	$VBKMSG(VBACKUP$_WRONGKEY, l_name);
 		}
 
 	/* The passphrase is right, the ETRAILER is not (BLKFORGED said it): read as a saveset without a catalog */

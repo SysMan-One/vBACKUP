@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKATR"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -30,6 +30,15 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A save whose lookup of the name of an owner or a group by its id fails
+**		with an error - not "no such id", not ENOMEM (EIO of an LDAP, ERANGE
+**		past VBK$K_PWBUFMAX) - says it once for that id (NAMELOOKUP: UID or
+**		GID, errno) and saves the file by the numeric id only; before, the
+**		file was saved without its name, nothing said.  The cache of names
+**		keeps the error of a lookup, so that the id met again from the cache
+**		is known not looked up (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		A restore whose lookup of an owner or a group by name fails with an
@@ -110,11 +119,13 @@ typedef struct vbk_namc_t
 {
 	uint32_t	id;
 	int		valid;
+	int		err;			/* The error of the lookup remembered, 0 - none	*/
 	char		name [64];
 } VBK$NAMC;
 
 static	VBK$NAMC	s_ucache [VBK$K_NAMCACHE], s_gcache [VBK$K_NAMCACHE];
 static	VBK$HASH	s_lkwarned [2];		/* Names whose lookup failed, said: users, groups */
+static	VBK$HASH	s_idwarned [2];		/* Ids whose lookup failed on a save, said: UIDs, GIDs */
 static	char		s_link [VBACKUP$K_SZ_PATH];
 
 
@@ -234,8 +245,32 @@ static	void	s_vbk$lkfail	(
 	if ( vbk$hash_get(&s_lkwarned [a_group], a_name) )
 		return;
 
-	$VBKMSG(VBACKUP$_NAMELOOKUP, a_group ? "Group" : "User", a_name, a_err, strerror(a_err));
+	$VBKMSG(VBACKUP$_NAMELOOKUP, a_group ? "Group" : "User", a_name, a_err, strerror(a_err), "the numeric id saved is used");
 	vbk$hash_put(&s_lkwarned [a_group], a_name, (void *) &s_lkwarned [a_group], NULL);
+}
+
+
+/*
+**  A lookup of the name of an id on a save failed with <a_err>, not ENOMEM
+**  (that one is the caller's): said once for each id - the files of that
+**  owner go into the saveset by the numeric id only, and a restore can map
+**  them by nothing else.  Not remembered for want of memory: said again.
+*/
+static	void	s_vbk$idfail	(
+		int		a_group,
+		uint32_t	a_id,
+		int		a_err
+			)
+{
+char	l_key [16];
+
+	$VBKFAOB(l_key, sizeof(l_key), "!UL", a_id);
+
+	if ( vbk$hash_get(&s_idwarned [a_group], l_key) )
+		return;
+
+	$VBKMSG(VBACKUP$_NAMELOOKUP, a_group ? "GID" : "UID", l_key, a_err, strerror(a_err), "its files are taken by the numeric id only, without the name");
+	vbk$hash_put(&s_idwarned [a_group], l_key, (void *) &s_idwarned [a_group], NULL);
 }
 
 
@@ -258,10 +293,16 @@ int		l_rc, l_found;
 		*a_err	= 0;
 
 	if ( l_c->valid && (l_c->id == a_uid) )
+		{
+		if ( a_err )
+			*a_err	= l_c->err;
+
 		return	l_c->name [0] ? l_c->name : NULL;
+		}
 
 	l_c->id		= a_uid;
 	l_c->valid	= 0;
+	l_c->err	= 0;
 	l_c->name [0]	= '\0';
 
 	if ( (l_rc = s_vbk$getent(0, a_uid, NULL, &l_pw, NULL, &l_buf, &l_found)) )
@@ -269,8 +310,9 @@ int		l_rc, l_found;
 		if ( a_err )
 			*a_err	= l_rc;
 
-		/* Another error (ERANGE past the largest buffer) is remembered: asked again it would fail again */
+		/* Another error (ERANGE past the largest buffer, EIO) is remembered, with the error: asked again it would fail again */
 		l_c->valid	= (l_rc != ENOMEM);
+		l_c->err	= l_rc;
 
 		return	NULL;
 		}
@@ -299,10 +341,16 @@ int		l_rc, l_found;
 		*a_err	= 0;
 
 	if ( l_c->valid && (l_c->id == a_gid) )
+		{
+		if ( a_err )
+			*a_err	= l_c->err;
+
 		return	l_c->name [0] ? l_c->name : NULL;
+		}
 
 	l_c->id		= a_gid;
 	l_c->valid	= 0;
+	l_c->err	= 0;
 	l_c->name [0]	= '\0';
 
 	if ( (l_rc = s_vbk$getent(1, a_gid, NULL, NULL, &l_gr, &l_buf, &l_found)) )
@@ -310,8 +358,9 @@ int		l_rc, l_found;
 		if ( a_err )
 			*a_err	= l_rc;
 
-		/* Another error (ERANGE past the largest buffer) is remembered: asked again it would fail again */
+		/* Another error (ERANGE past the largest buffer, EIO) is remembered, with the error: asked again it would fail again */
 		l_c->valid	= (l_rc != ENOMEM);
+		l_c->err	= l_rc;
 
 		return	NULL;
 		}
@@ -532,7 +581,11 @@ int		l_flags, l_status = STS$K_SUCCESS;
 	if ( (a_attr->ftype == VBK$K_FT_CHR) || (a_attr->ftype == VBK$K_FT_BLK) )
 		a_attr->rdev	= ((uint64_t) l_stx.stx_rdev_major << 32) | l_stx.stx_rdev_minor;
 
-	/* A name that could not be looked up for want of memory is not a file without a name */
+	/*
+	**  A name that could not be looked up for want of memory is not a file
+	**  without a name; one the database failed to give (EIO of an LDAP) is
+	**  said once for the id, and the file saved by the numeric id only
+	*/
 	{
 	int	l_uerr, l_gerr;
 
@@ -541,6 +594,12 @@ int		l_flags, l_status = STS$K_SUCCESS;
 
 	if ( (l_uerr == ENOMEM) || (l_gerr == ENOMEM) )
 		return	STS$K_FATAL;
+
+	if ( l_uerr )
+		s_vbk$idfail(0, a_attr->uid, l_uerr);
+
+	if ( l_gerr )
+		s_vbk$idfail(1, a_attr->gid, l_gerr);
 	}
 
 	if ( a_attr->ftype == VBK$K_FT_SYMLINK )

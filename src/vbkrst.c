@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRST"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -32,6 +32,19 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		/EXTRACT of a file that is not a regular one: NOTREGULAR (E), the
+**		second name of a hard link with its first name; before, UNSUPP (W)
+**		and then NOTFOUND (E) (CATPLACE may follow, as for a file found away
+**		from its place).  /EXTRACT from a catalog
+**		place that is a SOLID: a file met in a later SOLID of the chain is not
+**		at its place - another file there makes the stream be searched, the
+**		file itself is CATPLACE (nothing lost on the way); before, the read
+**		went on through the chain and nothing was said.  OPENIN, NOTSAVESET,
+**		ORIGNOBASE and ORIGTARGET name a pipe as the other messages do; a
+**		saveset of another node is node::file in them all (VBK$SPECNAME)
+**		(TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		/EXTRACT: a name the catalog has whose place cannot be reached (no
@@ -1358,7 +1371,7 @@ unsigned	l_n = 0;
 
 		free(l_b);
 
-		return	$VBKMSG(VBACKUP$_ORIGNOBASE, a_spec);
+		return	$VBKMSG(VBACKUP$_ORIGNOBASE, VBK$SPECNAME(a_spec));
 		}
 
 	if ( (l_n > 1) && a_opts->incremental )
@@ -1372,7 +1385,7 @@ unsigned	l_n = 0;
 		}
 
 	for ( unsigned i = 0; i < l_n; i++ )
-		$VBKMSG(VBACKUP$_ORIGTARGET, a_spec, l_b [i]);
+		$VBKMSG(VBACKUP$_ORIGTARGET, VBK$SPECNAME(a_spec), l_b [i]);
 
 	vbk$strcpy(sizeof(a_opts->output), a_opts->output, l_b [0]);
 
@@ -1429,7 +1442,7 @@ char **		l_bases = NULL;
 unsigned	l_nbases = 0;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, a_spec, vbk$rdevent, (void *) a_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, a_spec) : $VBKMSG(VBACKUP$_OPENIN, a_spec, l_rctx.err, strerror(l_rctx.err));
+		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(a_spec)) : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(a_spec), l_rctx.err, strerror(l_rctx.err));
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, a_spec)) )
@@ -1783,7 +1796,7 @@ int	vbk$extract	(
 uint8_t *	l_zbuf = NULL;
 VBK$RCTX	l_rctx = {0};
 VBK$ATTR	l_attr;
-VBK$LOC		l_loc;
+VBK$LOC		l_loc = {0}, l_here;
 const char *	l_spec = a_opts->input [0];
 const uint8_t *	l_body;
 uint32_t	l_len, l_crc = 0, l_fileno = 0;
@@ -1797,8 +1810,8 @@ VBK$XEV		l_xev = {.spec = l_spec};
 		{
 		vbk$hash_free(&l_xev.seen, 0);
 
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, l_spec)
-					 : $VBKMSG(VBACKUP$_OPENIN, l_spec, l_rctx.err, strerror(l_rctx.err));
+		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec))
+					 : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
 		}
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
@@ -1846,7 +1859,7 @@ VBK$XEV		l_xev = {.spec = l_spec};
 
 	for ( ;; )
 		{
-		if ( !(1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) || (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
+		if ( !(1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, &l_here)) || (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			{
 			if ( l_fileno || l_scan || !(1 & vbk$rd_rewind(&l_rctx)) )
 				break;
@@ -1861,13 +1874,20 @@ VBK$XEV		l_xev = {.spec = l_spec};
 
 		if ( (l_type == VBK$K_RT_FILE) && !l_fileno )
 			{
+			/*
+			**  At the place of the catalog: the FILE record there, or one of
+			**  the SOLID there (a record of a SOLID gives the place of its
+			**  SOLID).  The next SOLID of a chain is not that place.
+			*/
+			int	l_atplace = (l_here.vol == l_loc.vol) && (l_here.blk == l_loc.blk) && (l_here.off == l_loc.off);
+
 			if ( !(1 & vbk$atr_parse(l_body, l_len, &l_attr)) )
 				continue;
 
 			if ( (l_attr.pathlen != strlen(a_opts->extract)) || memcmp(l_attr.path, a_opts->extract, l_attr.pathlen) )
 				{
 				/* No catalog, or the place is a SOLID: the files before it in there are passed */
-				if ( l_scan || l_rctx.insolid )
+				if ( l_scan || (l_rctx.insolid && l_atplace) )
 					continue;
 
 				/* Another file at its place: the stream is searched */
@@ -1880,9 +1900,21 @@ VBK$XEV		l_xev = {.spec = l_spec};
 				continue;
 				}
 
+			/* Found past the place the catalog gives - in a later SOLID of a chain: the catalog is wrong all the same */
+			if ( !l_scan && !l_atplace )
+				l_rescan = 1;
+
+			/* Said once, an error: nothing is extracted (before, UNSUPP and then NOTFOUND); a hard link names its first name */
 			if ( l_attr.ftype != VBK$K_FT_REG )
 				{
-				$VBKMSG(VBACKUP$_UNSUPP, a_opts->extract, "anything but a regular file", EINVAL, strerror(EINVAL));
+				char	l_why [VBACKUP$K_SZ_PATH + 96];
+
+				if ( (l_attr.ftype == VBK$K_FT_HARDLINK) && l_attr.link )
+					$VBKFAOB(l_why, sizeof(l_why), "is a hard link: its contents are stored under !AD - extract that name",
+						l_attr.linklen, l_attr.link);
+				else	vbk$strcpy(sizeof(l_why), l_why, "is not a regular file - /EXTRACT writes out the contents of a regular file only");
+
+				$VBKMSG(VBACKUP$_NOTREGULAR, a_opts->extract, l_why);
 				l_refused = 1;
 				break;
 				}
@@ -1988,14 +2020,14 @@ VBK$XEV		l_xev = {.spec = l_spec};
 
 	/*
 	**  Not had: in the catalog it was - lost with blocks (or a volume), or
-	**  the stream never had it - or in neither, or refused (as before).  Had
-	**  elsewhere than its place, nothing lost on the way: the catalog is
-	**  wrong.  Had, and the stream ended (or failed) before its FEND: what
-	**  was written is incomplete, and that is said.
+	**  the stream never had it - or in neither.  Refused (NOTREGULAR): said
+	**  already.  Had, or refused, elsewhere than its place, nothing lost on
+	**  the way: the catalog is wrong.  Had, and the stream ended (or failed)
+	**  before its FEND: what was written is incomplete, and that is said.
 	*/
-	if ( !l_fileno )
+	if ( !l_fileno && !l_refused )
 		{
-		if ( l_refused || (l_found != STS$K_SUCCESS) )
+		if ( l_found != STS$K_SUCCESS )
 			$VBKMSG(VBACKUP$_NOTFOUND, a_opts->extract);
 		else if ( l_xev.nloss || l_lossy )
 			$VBKMSG(VBACKUP$_FILLOST, a_opts->extract);
@@ -2005,7 +2037,7 @@ VBK$XEV		l_xev = {.spec = l_spec};
 		if ( l_rescan && (l_found == STS$K_SUCCESS) && !l_xev.nloss && !l_lossy )
 			$VBKMSG(VBACKUP$_CATPLACE, a_opts->extract);
 
-		if ( !l_fend && !l_said )
+		if ( l_fileno && !l_fend && !l_said )
 			l_status = $VBKMSG(VBACKUP$_FILDAMAGED, a_opts->extract);
 		}
 

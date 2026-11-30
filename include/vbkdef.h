@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X.01-26ECO03"
+#define	__IDENT__	"X.01-26ECO04"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.26.3"
+#define	__REV__		"1.26.4"
 #endif
 
 /*
@@ -30,6 +30,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		VBK$SPECNAME is VBK$SPECNAME() of vbkmsg.c: the standard input is named
+**		as VBK$STDIN_NAMED set it - node::file, when a saveset of another node
+**		comes through it; before, "(standard input)" for those too.  NOTREGULAR:
+**		/EXTRACT of a file that is not a regular one (TheWorks todos of
+**		29-NOV-2026).
 **
 **	X.01-26ECO03	29-NOV-2026	RRL
 **		CATPLACE: a catalog entry whose place does not hold its FILE record,
@@ -250,6 +257,7 @@ enum	{
 	VBACKUP$K_MSG_CATCOUNT,			/* The catalog: not NENTRIES entries		*/
 	VBACKUP$K_MSG_CATPLACE,			/* ... an entry whose place does not hold it	*/
 	VBACKUP$K_MSG_NAMELOOKUP,		/* A name of the user database: lookup failed	*/
+	VBACKUP$K_MSG_NOTREGULAR,		/* /EXTRACT: not a regular file			*/
 
 	VBACKUP$K_MSG_MAX
 	};
@@ -360,6 +368,7 @@ enum	{
 #define	VBACKUP$_CATCOUNT	$VBKSTS(VBACKUP$K_MSG_CATCOUNT,		STS$K_ERROR)
 #define	VBACKUP$_CATPLACE	$VBKSTS(VBACKUP$K_MSG_CATPLACE,		STS$K_WARN)
 #define	VBACKUP$_NAMELOOKUP	$VBKSTS(VBACKUP$K_MSG_NAMELOOKUP,	STS$K_WARN)
+#define	VBACKUP$_NOTREGULAR	$VBKSTS(VBACKUP$K_MSG_NOTREGULAR,	STS$K_ERROR)
 
 /*
 **  A diagnostic is signalled by $VBKMSG: $PUTMSG_FAO of StarLet under the
@@ -375,8 +384,8 @@ enum	{
 
 #define	$VBKMSG(a_sts, ...)	vbk$note((int) $PUTMSG_FAO((a_sts), ##__VA_ARGS__))
 
-/* A saveset named in a message: "-" is the standard input, named as STARTED names it */
-#define	VBK$SPECNAME(a_spec)	(strcmp((a_spec), "-") ? (a_spec) : "(standard input)")
+/* A saveset named in a message: "-" is the standard input - "(standard input)", or the node::file it comes from */
+#define	VBK$SPECNAME(a_spec)	vbk$specname(a_spec)
 
 /*
 **  Every other text the utility makes goes through FAO too - no printf:
@@ -627,6 +636,8 @@ int	vbk$faop	(FILE *a_fp, const char *a_ctl, int a_prmcnt, ...);
 int	vbk$faod	(int a_fd, const char *a_ctl, int a_prmcnt, ...);
 uint32_t vbk$numw	(uint32_t a_w, uint64_t a_v);
 int	vbk$errors	(void);
+const char *	vbk$specname	(const char *a_spec);
+void	vbk$stdin_named	(const char *a_name);
 int	vbk$strcpy	(size_t a_bufsz, char *a_buf, const char *a_src);
 int	vbk$upcase	(size_t a_len, const char *a_src, char *a_dst);
 int	vbk$cvttim	(const char *a_str, fao_time_t *a_time);
