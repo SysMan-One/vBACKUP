@@ -10,8 +10,9 @@
 #			by LD_PRELOAD) for every N of a save, that one alone and
 #			that one with every later one, over a plain save, a
 #			compressed one by the save itself and by the ring of the
-#			compression (/SOLID and /NOSOLID), a wildcard, and an
-#			encrypted one (its sealer threads).
+#			compression (/SOLID and /NOSOLID), a wildcard, an
+#			encrypted one (its sealer threads), /RECORD (the journal
+#			whole or not written) and /PHYSICAL of an image file.
 #
 #	DESCRIPTION:	For every N at which a failure was injected:
 #			- completion code 0: the saveset is complete (no
@@ -38,6 +39,9 @@
 #	CREATION DATE:	29-NOV-2026
 #
 #	MODIFICATION HISTORY:
+#
+#		29-NOV-2026	RRL	X-02 : /RECORD and /PHYSICAL (an image file) probed too
+#						(TheWorks todo of 29-NOV-2026).
 #
 #		29-NOV-2026	RRL	X-01 : Initial version (TheWorks todo of 29-NOV-2026:
 #						an out-of-memory in the walk must fail the save).
@@ -67,6 +71,8 @@ for i in $(seq 1 20); do head -c $((i * 1500)) /dev/urandom > src/d1/f$i; done
 yes hello | head -c 300000 > src/d2/big
 ln src/d1/f1 src/d2/hl
 ln -s f2 src/d1/sl
+# An image for /PHYSICAL: data, a run of zeros (left out of the saveset), data
+{ head -c 300000 /dev/urandom; head -c 1048576 /dev/zero; head -c 200000 /dev/urandom; } > phys.img
 printf 'a passphrase of the test\n' > key
 chmod 600 key
 
@@ -132,6 +138,72 @@ probe () {
 	echo "%VBACKUP-I-NOMEM, $l_name /$l_mode: $l_hits failures injected, $l_fatal savesets left incomplete"
 }
 
+#
+#	/RECORD: as PROBE, and the journal - a fresh one each time - is
+#	whole or not there.  A failure after the saveset was closed (said by
+#	SAVESUMM: the journal short of an item - JNLERR - or of its buffer
+#	when it is written - NOMEM) leaves a whole saveset and no journal.
+#	$1 - the name, $2 - the mode.
+#
+probe_record () {
+	l_name=$1 l_mode=$2
+
+	rm -f cnt r.jnl
+	NOMEM_COUNT=cnt LD_PRELOAD=$SHIM $VB src g.bck /REPLACE /RECORD /JOURNAL=$S/r.jnl > g.log 2>&1
+	l_rc=$?
+	l_nrec=$(sed -n 's/.*RECORDED, Files: \([0-9]*\),.*/\1/p' g.log)
+	# What the journal says of the saveset: kind, files, bytes; and the files it holds
+	l_sset=$($VB /JOURNAL=$S/r.jnl /LIST 2>/dev/null | awk '$3 == "full" { print $3, $4, $5, $6, $7 }')
+	check '[ $l_rc = 0 ] && [ -n "$l_nrec" ] && [ -s r.jnl ] && [ -n "$l_sset" ]' "$l_name: the save without a failure: status $l_rc, $(grep -- '-[EF]-' g.log | head -2)"
+
+	l_max=$(( $(cat cnt 2>/dev/null || echo 0) + 20 ))
+	l_bad="" l_hits=0 l_fatal=0 l_jnl=0
+
+	for N in $(seq 1 $l_max); do
+		rm -rf p.bck hit out r.jnl r.jnl.tmp
+
+		if [ $l_mode = from ]; then
+			env NOMEM_AT=$N NOMEM_FROM=1 NOMEM_HIT=hit LD_PRELOAD=$SHIM $VB src p.bck /REPLACE /RECORD /JOURNAL=$S/r.jnl > p.log 2>&1
+		else	env NOMEM_AT=$N NOMEM_HIT=hit LD_PRELOAD=$SHIM $VB src p.bck /REPLACE /RECORD /JOURNAL=$S/r.jnl > p.log 2>&1
+		fi
+
+		l_rc=$?
+		[ -f hit ] || continue
+		grep -q 'Sanitizer: CHECK failed' p.log && continue
+		l_hits=$((l_hits + 1))
+
+		if [ $l_rc = 0 ]; then
+			# Done: the saveset whole, the journal with every file
+			$VB p.bck /LIST > l.log 2>&1
+			$VB /JOURNAL=$S/r.jnl /LIST > jl.log 2>&1
+			if grep -q NOTRAILER l.log || ! grep -q "RECORDED, Files: $l_nrec," p.log || [ ! -s r.jnl ] \
+				|| [ "$(awk -v s="$S/p.bck" '$3 == "full" && $8 == s { print $3, $4, $5, $6, $7 }' jl.log)" != "$l_sset" ] \
+				|| ! grep -q "Total of 1 saveset, $l_nrec files recorded" jl.log \
+				|| ! { $VB p.bck out > r.log 2>&1 && diff -r --no-dereference src out/src > /dev/null; }; then
+				l_bad="$l_bad N=$N:success-but-incomplete"
+			fi
+		elif [ $l_rc != 2 ] || ! grep -q -E -- '-[EF][-:]' p.log; then
+			l_bad="$l_bad N=$N:status-$l_rc-without-message"
+		elif [ -e r.jnl ]; then
+			l_bad="$l_bad N=$N:failed-but-journal-written"
+		elif grep -q SAVESUMM p.log; then
+			# The saveset closed (SAVESUMM), then the journal failed: not written, the saveset whole
+			l_jnl=$((l_jnl + 1))
+			$VB p.bck /LIST > l.log 2>&1
+			grep -q NOTRAILER l.log && l_bad="$l_bad N=$N:journal-failed-saveset-incomplete"
+		elif [ -e p.bck ]; then
+			$VB p.bck /LIST > l.log 2>&1
+			if ! grep -q NOTRAILER l.log || ! grep -q FATALSAVE p.log || ! grep -q -- '-F-NOMEM' p.log; then
+				l_bad="$l_bad N=$N:failed-but-complete($(grep -o -E -- '-[EF]-[A-Z_]+' p.log | sort -u | tr '\n' ' '))"
+			fi
+			l_fatal=$((l_fatal + 1))
+		fi
+	done
+
+	check '[ $l_hits -gt 0 ] && [ -z "$l_bad" ]' "$l_name /$l_mode: $l_hits failures injected, wrong:$(echo $l_bad | cut -c1-400)"
+	echo "%VBACKUP-I-NOMEM, $l_name /$l_mode: $l_hits failures injected, $l_fatal savesets left incomplete, $l_jnl journals not written"
+}
+
 SAME='diff -r --no-dereference src out/src > /dev/null'
 WILD='[ "$(ls out/d1 | wc -l)" = 11 ] && cmp -s src/d1/f10 out/d1/f10 && cmp -s src/d1/f19 out/d1/f19'
 
@@ -150,6 +222,9 @@ for M in once from; do
 	export VBACKUP_KEY_FILE=$S/key VBACKUP_KDFITER=1000
 	probe encrypted $M src "$SAME" /ENCRYPT
 	unset VBACKUP_KEY_FILE VBACKUP_KDFITER
+	probe_record record $M
+	# /PHYSICAL of an image file: no device needed; restored plainly it is the file again
+	probe physical $M phys.img 'cmp -s phys.img out/phys.img' /PHYSICAL
 done
 
 tap_end

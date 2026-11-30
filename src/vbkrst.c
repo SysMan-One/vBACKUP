@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRST"
-#define	__IDENT__	"X01-23"
-#define	__REV__		"1.23.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -32,6 +32,16 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The entries of the catalog are set against NENTRIES of the TRAILER
+**		(CATCOUNT when they differ): /INCREMENTAL refuses a catalog short of
+**		them (NOTINCR) - it would remove the files it lacks as gone; the
+**		files of the catalog not met in the stream are named from it and the
+**		count said; /EXTRACT of a name such a catalog lacks, or with a catalog
+**		that cannot be reached, searches the stream.  A pipe is read on past
+**		END to its TRAILER for that, and a pipe cut after END is NOTRAILER
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X01-23		 7-OCT-2026	RRL
 **		Restore in batch mode (VBK$RD_BATCH): the compressed records
@@ -849,6 +859,7 @@ static	int	s_vbk$catnames	(
 VBK$LOC		l_loc = {0};
 VBK$ATTR	l_attr;
 const uint8_t *	l_val, *l_body;
+uint64_t	l_count = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
 int		l_kind = 0;
@@ -886,6 +897,8 @@ char		l_name [VBACKUP$K_SZ_PATH];
 		if ( l_type != VBK$K_RT_CATALOG )
 			continue;
 
+		l_count	+= vbk$cat_count(l_body, l_len);
+
 		for ( uint32_t l_off = 0; (l_off + 4) <= l_len; )
 			{
 			uint32_t	l_elen = vbk$get32(l_body + l_off);
@@ -906,6 +919,10 @@ char		l_name [VBACKUP$K_SZ_PATH];
 			l_off	+= 4 + l_elen;
 			}
 		}
+
+	/* A file the catalog lacks would be removed as gone: a catalog short of NENTRIES refuses it all */
+	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
+		return	$VBKMSG(VBACKUP$_CATCOUNT, a_spec, l_count, l_nent), $VBKMSG(VBACKUP$_NOTINCR, a_spec, "its catalog is incomplete");
 
 	return	vbk$rd_rewind(a_rctx);
 }
@@ -1153,7 +1170,7 @@ struct stat	l_st;
 **	None.
 **--
 */
-static	void	s_vbk$lostcat	(
+static	uint32_t	s_vbk$lostcat	(
 		VBK$REST *	a_rst,
 	const	uint8_t *	a_body,
 		uint32_t	a_len,
@@ -1163,6 +1180,7 @@ static	void	s_vbk$lostcat	(
 VBK$OPTS *	l_o = a_rst->opts;
 VBK$ATTR	l_attr;
 char		l_name [VBACKUP$K_SZ_PATH], l_out [VBACKUP$K_SZ_PATH];
+uint32_t	l_n = 0;
 
 	for ( uint32_t l_off = 0; (l_off + 4) <= a_len; )
 		{
@@ -1186,7 +1204,10 @@ char		l_name [VBACKUP$K_SZ_PATH], l_out [VBACKUP$K_SZ_PATH];
 			}
 
 		l_off	+= 4 + l_elen;
+		l_n++;
 		}
+
+	return	l_n;
 }
 
 static	void	s_vbk$lost	(
@@ -1198,6 +1219,7 @@ static	void	s_vbk$lost	(
 {
 VBK$LOC		l_loc = {0};
 const uint8_t *	l_val, *l_body;
+uint64_t	l_count = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
 int		l_status, l_hole = 0;
@@ -1239,7 +1261,7 @@ int		l_status, l_hole = 0;
 		if ( l_type != VBK$K_RT_CATALOG )
 			continue;
 
-		s_vbk$lostcat(a_rst, l_body, l_len, a_lossy);
+		l_count	+= s_vbk$lostcat(a_rst, l_body, l_len, a_lossy);
 		}
 
 	/* A hole in the catalog - before END too, - or its end not reached: some names may be missing */
@@ -1247,6 +1269,8 @@ int		l_status, l_hole = 0;
 
 	if ( l_hole || !(1 & l_status) )
 		$VBKMSG(VBACKUP$_UNNAMED, a_spec, "its catalog is damaged");
+	else if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
+		$VBKMSG(VBACKUP$_CATCOUNT, a_spec, l_count, l_nent);
 }
 
 
@@ -1384,6 +1408,7 @@ uint64_t	l_nf = 0, l_nb = 0;
 uint32_t	l_len;
 uint16_t	l_type;
 int		l_status, l_quit = 0, l_lossy = 0, l_end = 0, l_scat = 0, l_shole = 0;
+uint64_t	l_scount = 0, l_nent;
 char **		l_bases = NULL;
 unsigned	l_nbases = 0;
 
@@ -1481,7 +1506,7 @@ unsigned	l_nbases = 0;
 			l_end	= 1;
 			l_scat	= 1;
 			l_shole	|= l_rctx.resync;
-			s_vbk$lostcat(l_rst, l_body, l_len, l_lossy || l_rctx.nlost);
+			l_scount += s_vbk$lostcat(l_rst, l_body, l_len, l_lossy || l_rctx.nlost);
 			}
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
 			{
@@ -1513,6 +1538,16 @@ unsigned	l_nbases = 0;
 
 	vbk$rst_finish(l_rst, &l_nf, &l_nb);
 	vbk$hash_free(&l_names, 0);
+
+	/* A stream knows its TRAILER - NENTRIES too - only at its end: read on past END to it, the catalog that came set against it */
+	if ( !l_quit && l_rctx.isstream && l_scat && !l_shole )
+		{
+		while ( !l_rctx.trailer && (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) )
+			;
+
+		if ( !(1 & vbk$rd_catcount(&l_rctx, l_scount, &l_nent)) )
+			$VBKMSG(VBACKUP$_CATCOUNT, a_spec, l_scount, l_nent);
+		}
 
 	/* A stream: its TRAILER is known only at its end - a stream that ended without one was cut */
 	if ( l_rctx.isstream && l_rctx.eof && !l_rctx.trailer && !l_rctx.trlraw )
@@ -1601,16 +1636,20 @@ ssize_t			l_rc;
 
 /*
 **  Look a stored name up in the catalog; STS$K_SUCCESS - <a_loc> is where
-**  its FILE record begins
+**  its FILE record begins; STS$K_WARN - not in it; STS$K_FATAL - not in
+**  it, and it is short of NENTRIES (CATCOUNT said): the stream is to be
+**  searched; STS$K_ERROR - the catalog cannot be had
 */
 static	int	s_vbk$lookup	(
 		VBK$RCTX *	a_rctx,
+	const	char *		a_spec,
 	const	char *		a_name,
 		VBK$LOC *	a_loc
 			)
 {
 VBK$LOC		l_loc = {0};
 VBK$ATTR	l_attr;
+uint64_t	l_count = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 size_t		l_nlen = strlen(a_name);
 uint16_t	l_tag, l_type;
@@ -1637,6 +1676,8 @@ const uint8_t *	l_val, *l_body;
 		if ( l_type != VBK$K_RT_CATALOG )
 			continue;
 
+		l_count	+= vbk$cat_count(l_body, l_len);
+
 		for ( uint32_t l_off = 0; (l_off + 4) <= l_len; )
 			{
 			uint32_t	l_elen = vbk$get32(l_body + l_off);
@@ -1655,6 +1696,10 @@ const uint8_t *	l_val, *l_body;
 			l_off	+= 4 + l_elen;
 			}
 		}
+
+	/* Not found in a catalog short of entries: that says nothing of the saveset */
+	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
+		return	$VBKMSG(VBACKUP$_CATCOUNT, a_spec, l_count, l_nent), STS$K_FATAL;
 
 	return	STS$K_WARN;
 }
@@ -1691,7 +1736,7 @@ const uint8_t *	l_body;
 uint32_t	l_len, l_crc = 0, l_fileno = 0;
 uint64_t	l_pos = 0;
 uint16_t	l_type;
-int		l_fd = -1, l_tostd = !a_opts->output [0] || !strcmp(a_opts->output, "-"), l_status = STS$K_ERROR, l_found;
+int		l_fd = -1, l_tostd = !a_opts->output [0] || !strcmp(a_opts->output, "-"), l_status = STS$K_ERROR, l_found, l_scan = 0;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
 		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, l_spec)
@@ -1707,17 +1752,17 @@ int		l_fd = -1, l_tostd = !a_opts->output [0] || !strcmp(a_opts->output, "-"), l
 
 
 	l_status = STS$K_ERROR;
-	l_found	 = l_rctx.trailer ? (1 & s_vbk$lookup(&l_rctx, a_opts->extract, &l_loc)) : 0;
+	l_found	 = l_rctx.trailer ? s_vbk$lookup(&l_rctx, l_spec, a_opts->extract, &l_loc) : STS$K_ERROR;
 
-	if ( !l_rctx.trailer )
+	if ( !l_rctx.trailer || (l_found == STS$K_FATAL) || (l_found == STS$K_ERROR) )
 		{
-		/* No catalog: the stream is searched for the FILE record (a pipe has its catalog at its end) */
-		if ( !l_rctx.isstream )
+		/* No catalog, one that cannot be reached, or one short of entries: the stream is searched for the FILE record (a pipe has its catalog at its end) */
+		if ( !l_rctx.trailer && !l_rctx.isstream )
 			$VBKMSG(VBACKUP$_NOTRAILER, l_spec);
 		vbk$rd_rewind(&l_rctx);
-		l_found	= 2;
+		l_scan	= 1;
 		}
-	else if ( !l_found || (STS$K_SUCCESS != vbk$rd_seek(&l_rctx, &l_loc)) )
+	else if ( (l_found != STS$K_SUCCESS) || (STS$K_SUCCESS != vbk$rd_seek(&l_rctx, &l_loc)) )
 		{
 		vbk$rd_close(&l_rctx);
 
@@ -1737,7 +1782,7 @@ int		l_fd = -1, l_tostd = !a_opts->output [0] || !strcmp(a_opts->output, "-"), l
 			if ( (l_attr.pathlen != strlen(a_opts->extract)) || memcmp(l_attr.path, a_opts->extract, l_attr.pathlen) )
 				{
 				/* No catalog, or the place is a SOLID: the files before it in there are passed */
-				if ( (l_found == 2) || l_rctx.insolid )
+				if ( l_scan || l_rctx.insolid )
 					continue;
 
 				break;

@@ -28,6 +28,11 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The directory checked for none and the paths of the files for a cut:
+**		the build with -fsanitize and -Werror stopped on -Wformat-truncation
+**		(TheWorks todo of 29-NOV-2026).
+**
 **	X.01-26		29-NOV-2026	RRL
 **		Initial version (TheWorks 48-102).
 **
@@ -52,8 +57,8 @@ static	void	s_pst$qfree	(void *a_p);
 #undef	__IDENT__
 #undef	__REV__
 #define	__MODULE__	"PRESTRESS"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 #define	PST$K_FILES	48			/* Files of the directory			*/
 #define	PST$K_FILESZ	(192 * 1024)		/* ... octets each				*/
@@ -164,6 +169,12 @@ unsigned long		l_takes = 0;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	s_real	= getenv("PRESTRESS_FREE") && (*getenv("PRESTRESS_FREE") == '1');
 
+	if ( !l_dir || !*l_dir || (strlen(l_dir) > (sizeof(l_paths [0]) - sizeof("/f00"))) )
+		{
+		printf("  FAIL: the directory is none, or too long for the paths of its files\n");
+		return	1;
+		}
+
 	/* With all its parents: VBACKUP_TESTDIR may not be there yet (ctest -R prestress, ctest -j) */
 	for ( size_t i = 1, l_n = strlen(l_dir); i <= l_n; i++ )
 		if ( (l_dir [i] == '/') || !l_dir [i] )
@@ -192,7 +203,11 @@ unsigned long		l_takes = 0;
 		size_t	l_sz = (size_t) 4096 * (size_t) (1 + i);
 		int	l_fd;
 
-		snprintf(l_paths [i], sizeof(l_paths [i]), "%s/f%02d", l_dir, i);
+		if ( (size_t) snprintf(l_paths [i], sizeof(l_paths [i]), "%s/f%02d", l_dir, i) >= sizeof(l_paths [i]) )
+			{
+			printf("  FAIL: the path of file %d does not fit\n", i);
+			return	1;
+			}
 		l_names [i] = l_paths [i] + strlen(l_dir) + 1;
 
 		if ( (0 > (l_fd = open(l_paths [i], O_WRONLY | O_CREAT | O_TRUNC, 0600)))

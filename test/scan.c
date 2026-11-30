@@ -1,6 +1,6 @@
 #define	__MODULE__	"SCAN"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -34,6 +34,12 @@
 **  CREATION DATE:  29-NOV-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The overlong mountinfo lines: their formats in an array, not behind a
+**		pointer GCC took for one that may be NULL, and the result of
+**		snprintf checked - the build with -fsanitize and -Werror stopped on
+**		-Wformat-truncation (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		Initial version.
@@ -736,7 +742,8 @@ int	l_n = 0;
 	/* Overlong fields: the root, the point (> 4095), the options (> 1023), the type (> 63), the source (> 4095) */
 	{
 	char	l_fld [6000];
-	struct	{ const char *fmt; size_t len; int what; } l_tbl [] = {
+	/* The format an array, not a pointer: GCC under -fsanitize took the pointer for one that may be NULL (-Wformat-truncation) */
+	struct	{ char fmt [64]; size_t len; int what; } l_tbl [] = {
 		{ "1 2 8:1 %s /m rw - ext4 /dev/x rw\n",	4096,	VBK$K_MNT_FULL },
 		{ "1 2 8:1 / %s rw - ext4 /dev/x rw\n",	4096,	VBK$K_MNT_FULL },
 		{ "1 2 8:1 / %s rw - ext4 /dev/x rw\n",	4096,	VBK$K_MNT_HEAD },
@@ -751,7 +758,14 @@ int	l_n = 0;
 		memset(l_fld, 'a', l_tbl [i].len);
 		l_fld [0] = '/';
 		l_fld [l_tbl [i].len] = '\0';
-		snprintf(l_big, sizeof(l_big), l_tbl [i].fmt, l_fld);
+
+		if ( (size_t) snprintf(l_big, sizeof(l_big), l_tbl [i].fmt, l_fld) >= sizeof(l_big) )
+			{
+			printf("  FAIL: the overlong line of case %u does not fit its buffer\n", i);
+			s_fail++;
+			continue;
+			}
+
 		s_mnt_hostile_one(l_big, strlen(l_big), l_tbl [i].what, "overlong");
 
 		/* One byte less fits: identical by both */

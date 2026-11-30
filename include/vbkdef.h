@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X.01-26ECO01"
+#define	__IDENT__	"X.01-26ECO02"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.26.1"
+#define	__REV__		"1.26.2"
 #endif
 
 /*
@@ -30,6 +30,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		CATCOUNT: a catalog that holds another number of entries than the
+**		NENTRIES of its TRAILER.  VBK$ATR_UNAME and VBK$ATR_GNAME give the
+**		error of the lookup; VBK$TTY_CHECK - is there a terminal for
+**		/CONFIRM (TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		VBK$ZP_CALL and VBK$ZP_SOLID take a DROP routine: what lets their
@@ -234,6 +240,7 @@ enum	{
 	VBACKUP$K_MSG_ZCHECK,			/* A record compressed did not come back	*/
 	VBACKUP$K_MSG_NOTINSTREAM,		/* A file of the catalog not in the stream	*/
 	VBACKUP$K_MSG_BADNUM,			/* ... of IVQUAL: the column, what is wrong	*/
+	VBACKUP$K_MSG_CATCOUNT,			/* The catalog: not NENTRIES entries		*/
 
 	VBACKUP$K_MSG_MAX
 	};
@@ -341,6 +348,7 @@ enum	{
 #define	VBACKUP$_ZCHECK		$VBKSTS(VBACKUP$K_MSG_ZCHECK,		STS$K_WARN)
 #define	VBACKUP$_NOTINSTREAM	$VBKSTS(VBACKUP$K_MSG_NOTINSTREAM,	STS$K_ERROR)
 #define	VBACKUP$_BADNUM		$VBKSTS(VBACKUP$K_MSG_BADNUM,		STS$K_INFO)
+#define	VBACKUP$_CATCOUNT	$VBKSTS(VBACKUP$K_MSG_CATCOUNT,		STS$K_ERROR)
 
 /*
 **  A diagnostic is signalled by $VBKMSG: $PUTMSG_FAO of StarLet under the
@@ -610,6 +618,7 @@ int	vbk$upcase	(size_t a_len, const char *a_src, char *a_dst);
 int	vbk$cvttim	(const char *a_str, fao_time_t *a_time);
 int	vbk$match	(const char *a_name, char * const *a_pat, unsigned a_npat);
 int	vbk$confirm	(const char *a_what, const char *a_name);
+int	vbk$tty_check	(void);
 void	vbk$rdevent	(void *a_arg, int a_ev, uint32_t a_vol, uint64_t a_blk);
 int	vbk$mkpath	(const char *a_dir, const char *a_name, uint32_t a_namelen, char *a_out, size_t a_outsz);
 
@@ -640,8 +649,8 @@ int	vbk$atr_owner	(const VBK$OPTS *a_opts, const VBK$ATTR *a_attr, uid_t *a_uid,
 int	vbk$atr_apply	(const VBK$OPTS *a_opts, const char *a_path, int a_fd, const VBK$ATTR *a_attr);
 int	vbk$atr_settimes(const char *a_path, const VBK$ATTR *a_attr);
 int	vbk$atr_setflags(const char *a_path, uint32_t a_flags);
-const char *	vbk$atr_uname	(uint32_t a_uid);
-const char *	vbk$atr_gname	(uint32_t a_gid);
+const char *	vbk$atr_uname	(uint32_t a_uid, int *a_err);
+const char *	vbk$atr_gname	(uint32_t a_gid, int *a_err);
 int	vbk$atr_xtime	(const VBK$ATTR *a_attr, int a_timsrc, fao_time_t *a_time);
 void	vbk$winattr	(uint32_t a_winattr, char *a_buf, size_t a_size);
 

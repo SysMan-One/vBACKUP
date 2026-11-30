@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKSAV"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -32,6 +32,19 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		S_VBK$CATALOG flushes the catalog spool and seeks it itself: REWIND
+**		dropped the error of the last buffer that went out, and a read that
+**		failed was taken for its end - the catalog came out short under a
+**		TRAILER whose NENTRIES counted every entry.  Now a flush, a seek or a
+**		read of the spool that fails, or fewer entries read than were spooled,
+**		fail the save (WRITERR or READERR, FATALSAVE, no TRAILER).  The USER of
+**		the SUMMARY or a base not to be resolved for want of memory fails the
+**		save (NOMEM); "?" and the base as given stood for them.  /RECORD: an
+**		item of the journal short of memory (the SSET, a file, the absolute
+**		name of the saveset) is NOMEM and JNLERR, and the journal is not
+**		written - the old one stands (TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		An out-of-memory on the way of the save fails the save: S_VBK$NOMEM
@@ -1538,8 +1551,12 @@ struct utsname	l_uts;
 struct timespec	l_now;
 VBK$TIME	l_tim;
 char		l_sys [512];
-const char *	l_user = vbk$atr_uname(geteuid());
-int		l_ok = 1;
+const char *	l_user;
+int		l_ok = 1, l_err;
+
+	/* Who: a name not to be had for want of memory is not a user without one */
+	if ( !(l_user = vbk$atr_uname(geteuid(), &l_err)) && (l_err == ENOMEM) )
+		return	STS$K_FATAL;
 
 	clock_gettime(CLOCK_REALTIME, &l_now);
 	l_tim.sec	= l_now.tv_sec;
@@ -1555,12 +1572,25 @@ int		l_ok = 1;
 	l_ok &= vbk$tlv_str(a_tlvb, VBK$K_TAG_CMDLINE, l_o->cmdline);
 	l_ok &= vbk$tlv_time(a_tlvb, VBK$K_TAG_CREATED, &l_tim);
 
-	/* Absolute: a compare without a directory, and the journal, find the files by it from anywhere */
+	/*
+	**  Absolute: a compare without a directory, and the journal, find the
+	**  files by it from anywhere.  Not to be had for want of memory, the
+	**  save fails; a base that cannot be resolved otherwise - it does not
+	**  exist, the walk says OPENIN - goes in as it was given.
+	*/
 	for ( unsigned i = 0; i < a_nbase; i++ )
 		{
 		char	l_abs [VBACKUP$K_SZ_PATH];
 
-		l_ok &= vbk$tlv_str(a_tlvb, VBK$K_TAG_BASE, realpath(a_base [i], l_abs) ? l_abs : a_base [i]);
+		if ( !realpath(a_base [i], l_abs) )
+			{
+			if ( errno == ENOMEM )
+				return	STS$K_FATAL;
+
+			vbk$strcpy(sizeof(l_abs), l_abs, a_base [i]);
+			}
+
+		l_ok &= vbk$tlv_str(a_tlvb, VBK$K_TAG_BASE, l_abs);
 		}
 
 	l_ok &= vbk$tlv_u8(a_tlvb, VBK$K_TAG_KIND, l_o->timefilter ? VBK$K_KIND_INCR : VBK$K_KIND_FULL);
@@ -1621,7 +1651,11 @@ int		l_ok = 1;
 
 /*
 **  The spooled catalog entries become CATALOG records of at most
-**  VBK$K_MAXCAT octets of body each
+**  VBK$K_MAXCAT octets of body each.  The spool is flushed and checked
+**  before it is read, and read to its end: a write that failed only when
+**  the buffer of the stream went out (at the rewind before), a read that
+**  failed, or fewer entries than were spooled (NENTRIES of the TRAILER)
+**  fail the save - a short catalog under a TRAILER is never written.
 */
 static	int	s_vbk$catalog	(
 		VBK$SAVE *	a_sav,
@@ -1630,16 +1664,44 @@ static	int	s_vbk$catalog	(
 {
 uint8_t *	l_buf, l_len [4];
 uint32_t	l_fill = 0, l_elen;
+uint64_t	l_count = 0;
 int		l_first = 1, l_status = STS$K_SUCCESS;
 
 	if ( !(l_buf = malloc(VBK$K_MAXCAT)) )
 		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
 
-	rewind(a_sav->spool);
+	/* REWIND would flush it and drop the error: the flush and the seek are asked themselves */
+	errno	= 0;
+
+	if ( fflush(a_sav->spool) || ferror(a_sav->spool) || fseeko(a_sav->spool, 0, SEEK_SET) )
+		{
+		int	l_err = errno ? errno : EIO;
+
+		free(l_buf);
+
+		return	$VBKMSG(VBACKUP$_WRITERR, "the catalog spool", l_err, strerror(l_err));
+		}
 
 	for ( ;; )
 		{
-		int	l_eof = (1 != fread(l_len, sizeof(l_len), 1, a_sav->spool));
+		int	l_eof;
+
+		errno	= 0;
+		l_eof	= (1 != fread(l_len, sizeof(l_len), 1, a_sav->spool));
+
+		/* The end of the spool, or a read that failed: not the same */
+		if ( l_eof && ferror(a_sav->spool) )
+			{
+			l_status = $VBKMSG(VBACKUP$_READERR, "the catalog spool", errno ? errno : EIO, strerror(errno ? errno : EIO));
+			break;
+			}
+
+		/* Every entry spooled, and not one more: else the catalog would not be the saveset's */
+		if ( l_eof && (l_count != a_sav->nentries) )
+			{
+			l_status = $VBKMSG(VBACKUP$_READERR, "the catalog spool", EIO, "fewer entries than were spooled");
+			break;
+			}
 
 		l_elen	= l_eof ? 0 : vbk$get32(l_len);
 
@@ -1670,13 +1732,14 @@ int		l_first = 1, l_status = STS$K_SUCCESS;
 
 		memcpy(l_buf + l_fill, l_len, 4);
 
-		if ( 1 != fread(l_buf + l_fill + 4, l_elen, 1, a_sav->spool) )
+		if ( (1 != fread(l_buf + l_fill + 4, l_elen, 1, a_sav->spool)) && l_elen )
 			{
-			l_status = $VBKMSG(VBACKUP$_READERR, "the catalog spool", errno, strerror(errno));
+			l_status = $VBKMSG(VBACKUP$_READERR, "the catalog spool", errno ? errno : EIO, strerror(errno ? errno : EIO));
 			break;
 			}
 
 		l_fill	+= 4 + l_elen;
+		l_count++;
 		}
 
 	free(l_buf);
@@ -2116,25 +2179,33 @@ int		l_status = STS$K_SUCCESS;
 	*/
 	if ( a_opts->record && a_opts->jnl && (l_status == STS$K_SUCCESS) )
 		{
-		char	l_abs [VBACKUP$K_SZ_PATH];
+		char		l_abs [VBACKUP$K_SZ_PATH];
+		const char *	l_spec = a_opts->outnode [0] ? a_opts->outnode : !strcmp(a_opts->output, "-") ? "(standard output)" : NULL;
+		int		l_ok = 1;
+
+		/* Where the saveset is: a file here (absolute - not to be had for want of memory is no journal), node::file there, or a pipe nobody can name */
+		if ( !l_spec && !(l_spec = realpath(a_opts->output, l_abs)) )
+			{
+			l_ok	= (errno != ENOMEM);
+			l_spec	= a_opts->output;
+			}
 
 		vbk$tlv_reset(&l_sav->rec);
-		vbk$tlv_put(&l_sav->rec, VBK$K_TAG_SSUUID, VBK$K_UUIDSZ, l_sav->wctx.ssuuid);
-		/* Where the saveset is: a file here, node::file there, or a pipe nobody can name */
-		vbk$tlv_str(&l_sav->rec, VBK$K_TAG_SPEC, a_opts->outnode [0] ? a_opts->outnode
-				: !strcmp(a_opts->output, "-") ? "(standard output)"
-				: (realpath(a_opts->output, l_abs) ? l_abs : a_opts->output));
-		vbk$tlv_time(&l_sav->rec, VBK$K_TAG_CREATED, &l_sav->created);
-		vbk$tlv_u8(&l_sav->rec, VBK$K_TAG_KIND, a_opts->timefilter ? VBK$K_KIND_INCR : VBK$K_KIND_FULL);
+		l_ok &= vbk$tlv_put(&l_sav->rec, VBK$K_TAG_SSUUID, VBK$K_UUIDSZ, l_sav->wctx.ssuuid);
+		l_ok &= vbk$tlv_str(&l_sav->rec, VBK$K_TAG_SPEC, l_spec);
+		l_ok &= vbk$tlv_time(&l_sav->rec, VBK$K_TAG_CREATED, &l_sav->created);
+		l_ok &= vbk$tlv_u8(&l_sav->rec, VBK$K_TAG_KIND, a_opts->timefilter ? VBK$K_KIND_INCR : VBK$K_KIND_FULL);
 
 		if ( a_opts->timefilter )
-			vbk$tlv_str(&l_sav->rec, VBK$K_TAG_FILTER, a_opts->filter);
+			l_ok &= vbk$tlv_str(&l_sav->rec, VBK$K_TAG_FILTER, a_opts->filter);
 
-		vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NFILES, l_sav->nfiles);
-		vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NBYTES, l_sav->nbytes);
-		vbk$jnl_sset(a_opts->jnl, l_sav->rec.buf, l_sav->rec.len);
+		l_ok &= vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NFILES, l_sav->nfiles);
+		l_ok &= vbk$tlv_u64(&l_sav->rec, VBK$K_TAG_NBYTES, l_sav->nbytes);
 
-		for ( size_t i = 0; i < l_sav->record.sz; i++ )
+		if ( l_ok )
+			l_ok &= vbk$jnl_sset(a_opts->jnl, l_sav->rec.buf, l_sav->rec.len);
+
+		for ( size_t i = 0; l_ok && (i < l_sav->record.sz); i++ )
 			{
 			VBK$FSTATE *	l_st = (VBK$FSTATE *) l_sav->record.ent [i].val;
 
@@ -2143,11 +2214,19 @@ int		l_status = STS$K_SUCCESS;
 
 			l_st->recorded	= l_sav->created;
 			memcpy(l_st->ssuuid, l_sav->wctx.ssuuid, VBK$K_UUIDSZ);
-			vbk$jnl_put(a_opts->jnl, l_sav->record.ent [i].key, l_st);
+			l_ok &= vbk$jnl_put(a_opts->jnl, l_sav->record.ent [i].key, l_st);
 			}
 
-		if ( 1 & vbk$jnl_commit(a_opts->jnl) )
+		/* A journal short of the saveset or of a file is not written: the old one stands, the saveset is whole */
+		if ( !l_ok )
+			{
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+			$VBKMSG(VBACKUP$_JNLERR, a_opts->jnl->spec, "is not written", ENOMEM, strerror(ENOMEM));
+			l_status = STS$K_ERROR;
+			}
+		else if ( 1 & vbk$jnl_commit(a_opts->jnl) )
 			$VBKMSG(VBACKUP$_RECORDED, (uint64_t) l_sav->record.cnt, a_opts->jnl->spec);
+		else	l_status = STS$K_ERROR;
 		}
 
 	vbk$hash_free(&l_sav->record, 1);

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -87,6 +87,15 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		The entries of the catalog - at its place, or of a pipe as they come -
+**		are set against NENTRIES of the TRAILER: a catalog short of them is
+**		said and taken for one with a hole (l: the whole saveset is read; x
+**		and t by names: not "no such file"); the exit status is 1.  An entry
+**		the catalog table had no memory for is a hole too, not left out
+**		silently.  A pipe is read on past END to its TRAILER for that
+**		(TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		l: the catalog table set to none before the catalog is asked for.  No
@@ -1632,9 +1641,10 @@ static	void	s_vbkx$stream	(
 			)
 {
 const uint8_t *	l_body;
+uint64_t	l_ncat = 0, l_nent;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_files = 0, l_ended = 0, l_pass = 0;
+int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
 
 	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
 		{
@@ -1682,6 +1692,8 @@ int		l_files = 0, l_ended = 0, l_pass = 0;
 				s_vbkx$end(a_out, NULL, 0);
 
 			l_ended	= 1;
+			l_scat	= 1;
+			l_ncat	+= vbk$cat_count(l_body, l_len);
 			s_vbkx$lostcat(l_body, l_len, NULL, 0, s_gap || a_rctx->nlost);
 			}
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
@@ -1701,6 +1713,20 @@ int		l_files = 0, l_ended = 0, l_pass = 0;
 		s_bad	= 1;
 		s_gap	= 1;
 		}
+
+	/* A pipe knows its TRAILER - NENTRIES too - only at its end: read on past END to it, its catalog set against it */
+	if ( !a_one && l_scat && !s_gap )
+		{
+		while ( !a_rctx->trailer && (1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
+			;
+
+		if ( !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
+			{
+			s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
+				s_spec, (unsigned long long) l_ncat, (unsigned long long) l_nent);
+			s_bad	= 1;
+			}
+		}
 }
 
 
@@ -1718,6 +1744,7 @@ VBKX$ENT *	l_ents = NULL;
 size_t		l_n = 0, l_sz = 0;
 VBK$LOC		l_loc = {0};
 const uint8_t *	l_val, *l_body;
+uint64_t	l_ncat = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
 int		l_status;
@@ -1752,6 +1779,8 @@ int		l_status;
 		if ( l_type != VBK$K_RT_CATALOG )
 			continue;
 
+		l_ncat	+= vbk$cat_count(l_body, l_len);
+
 		for ( uint32_t l_off = 0; (l_off + 4) <= l_len; )
 			{
 			uint32_t	l_elen = vbk$get32(l_body + l_off);
@@ -1760,13 +1789,17 @@ int		l_status;
 			if ( (l_off + 4 + l_elen) > l_len )
 				break;
 
+			/* No room for an entry: what is returned is not the whole catalog */
 			if ( l_n == l_sz )
 				{
 				size_t		l_new = l_sz ? (l_sz * 2) : 1024;
 				VBKX$ENT *	l_p = realloc(l_ents, l_new * sizeof(VBKX$ENT));
 
 				if ( !l_p )
+					{
+					*a_hole	= 1;
 					break;
+					}
 
 				l_ents	= l_p;
 				l_sz	= l_new;
@@ -1780,6 +1813,7 @@ int		l_status;
 					l_ents [l_n++].body = l_copy;
 				else	free(l_copy);
 				}
+			else	*a_hole	= 1;
 
 			l_off	+= 4 + l_elen;
 			}
@@ -1787,6 +1821,15 @@ int		l_status;
 
 	*a_hole	|= a_rctx->resync || !(1 & l_status);
 	*a_n	= l_n;
+
+	/* Read whole, and still short of NENTRIES: a catalog with entries missing is one with a hole */
+	if ( !*a_hole && !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
+		{
+		s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
+			s_spec, (unsigned long long) l_ncat, (unsigned long long) l_nent);
+		s_bad	= 1;
+		*a_hole	= 1;
+		}
 
 	return	l_ents;
 }
@@ -2051,9 +2094,12 @@ int		l_hole, l_found = 0;
 
 		s_vbkx$freecat(l_ents, l_n);
 
+		/* Not in a catalog with a hole: not "no such file" - the saveset may still hold it */
 		if ( !l_found )
 			{
-			s_vbkx$msg("Saveset: %s - no such file in it", s_spec);
+			if ( l_hole )
+				s_vbkx$msg("Saveset: %s - not in its catalog, which is damaged or incomplete: give no names to extract it all", s_spec);
+			else	s_vbkx$msg("Saveset: %s - no such file in it", s_spec);
 
 			return	2;
 			}

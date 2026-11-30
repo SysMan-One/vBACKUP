@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKATR"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -30,6 +30,17 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The names of owners and groups are looked up with a buffer that grows
+**		on ERANGE (S_VBK$GETENT: from sysconf, doubled up to 16 MB; on a
+**		restore a name not looked up for want of memory is NOMEM).  Before,
+**		an entry larger than 4 KB - a group with many members - was saved
+**		without UNAME or GNAME, and on a restore its name was not mapped.  A
+**		name longer than the cache holds is none, not a name cut.
+**		VBK$ATR_UNAME and VBK$ATR_GNAME give the error of the lookup: the
+**		SUMMARY of a save does not lose its USER for want of memory
+**		(TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		The name of an owner or a group that cannot be looked up for want of
@@ -75,6 +86,8 @@
 #define	VBK$K_NAMCACHE	64			/* Owner and group names remembered		*/
 #define	VBK$K_XLIST	65536			/* Room for the list of xattr names		*/
 #define	VBK$K_XVALUE	65536			/* Largest xattr value (the VFS limit)		*/
+#define	VBK$K_PWBUF	4096			/* getpw*_r, getgr*_r: the first buffer, at least */
+#define	VBK$K_PWBUFMAX	(16 * 1024 * 1024)	/* ... grown on ERANGE up to this		*/
 
 /*
 **  The chattr flags that are put back: those a user sets with chattr and
@@ -96,6 +109,90 @@ static	char		s_link [VBACKUP$K_SZ_PATH];
 
 
 /*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	A user or a group of the system database looked up with a buffer
+**	that grows: from what sysconf suggests (VBK$K_PWBUF at least), doubled
+**	while the lookup says ERANGE, up to VBK$K_PWBUFMAX.  A group with many
+**	members, a user with a long GECOS, does not fit 4 KB.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_kind		0 - a user by UID, 1 - a group by GID, 2 - a user by
+**			NAME, 3 - a group by NAME
+**	a_id		The UID or GID (kinds 0 and 1)
+**	a_name		The name (kinds 2 and 3)
+**	a_pw		Receives the user (kinds 0 and 2), else NULL
+**	a_gr		Receives the group (kinds 1 and 3), else NULL
+**	a_buf		Receives the buffer the strings of the entry are in -
+**			the caller's to free, NULL - none
+**	a_found		Receives 1 - found, 0 - there is none
+**
+**  RETURN VALUE:
+**	0, or the error of the lookup: ENOMEM - the buffer cannot be had,
+**	ERANGE - the entry does not fit even VBK$K_PWBUFMAX.
+**--
+*/
+static	int	s_vbk$getent	(
+		int		a_kind,
+		uint32_t	a_id,
+	const	char *		a_name,
+		struct passwd *	a_pw,
+		struct group *	a_gr,
+		char **		a_buf,
+		int *		a_found
+			)
+{
+struct passwd	*l_pres = NULL;
+struct group	*l_gres = NULL;
+#if	defined(_SC_GETPW_R_SIZE_MAX) && defined(_SC_GETGR_R_SIZE_MAX)
+long		l_hint = sysconf((a_kind & 1) ? _SC_GETGR_R_SIZE_MAX : _SC_GETPW_R_SIZE_MAX);
+#else
+long		l_hint = -1;			/* Windows: no such hint, nor a database to ask */
+#endif
+size_t		l_sz = ((l_hint > VBK$K_PWBUF) && (l_hint <= VBK$K_PWBUFMAX)) ? (size_t) l_hint : VBK$K_PWBUF;
+char *		l_buf;
+int		l_rc;
+
+	*a_buf	= NULL;
+	*a_found = 0;
+
+	for ( ;; )
+		{
+		if ( !(l_buf = malloc(l_sz)) )
+			return	ENOMEM;
+
+		switch ( a_kind )
+			{
+			case	0:	l_rc = getpwuid_r((uid_t) a_id, a_pw, l_buf, l_sz, &l_pres);	break;
+			case	1:	l_rc = getgrgid_r((gid_t) a_id, a_gr, l_buf, l_sz, &l_gres);	break;
+			case	2:	l_rc = getpwnam_r(a_name, a_pw, l_buf, l_sz, &l_pres);		break;
+			default:	l_rc = getgrnam_r(a_name, a_gr, l_buf, l_sz, &l_gres);		break;
+			}
+
+		if ( (l_rc != ERANGE) || (l_sz >= VBK$K_PWBUFMAX) )
+			break;
+
+		free(l_buf);
+		l_sz	= ((2 * l_sz) < VBK$K_PWBUFMAX) ? (2 * l_sz) : VBK$K_PWBUFMAX;
+		}
+
+	if ( l_rc )
+		{
+		free(l_buf);
+
+		return	l_rc;
+		}
+
+	*a_buf	= l_buf;
+	*a_found = (l_pres != NULL) || (l_gres != NULL);
+
+	return	0;
+}
+
+
+/*
 **  The name of a user id, remembered; NULL - the id has no name, or it
 **  could not be looked up: <a_err> (may be NULL) receives the error of
 **  the lookup then, 0 - none.  A lookup short of memory is not remembered.
@@ -106,9 +203,9 @@ static	const char *	s_vbk$uname	(
 			)
 {
 VBK$NAMC *	l_c = &s_ucache [a_uid % VBK$K_NAMCACHE];
-struct passwd	l_pw, *l_res = NULL;
-char		l_buf [4096];
-int		l_rc;
+struct passwd	l_pw;
+char *		l_buf;
+int		l_rc, l_found;
 
 	if ( a_err )
 		*a_err	= 0;
@@ -120,20 +217,22 @@ int		l_rc;
 	l_c->valid	= 0;
 	l_c->name [0]	= '\0';
 
-	if ( (l_rc = getpwuid_r(a_uid, &l_pw, l_buf, sizeof(l_buf), &l_res)) )
+	if ( (l_rc = s_vbk$getent(0, a_uid, NULL, &l_pw, NULL, &l_buf, &l_found)) )
 		{
 		if ( a_err )
 			*a_err	= l_rc;
 
-		/* Another error (ERANGE) is remembered as before: asked again it would fail again */
+		/* Another error (ERANGE past the largest buffer) is remembered: asked again it would fail again */
 		l_c->valid	= (l_rc != ENOMEM);
 
 		return	NULL;
 		}
 
-	if ( l_res )
-		vbk$strcpy(sizeof(l_c->name), l_c->name, l_pw.pw_name);
+	/* A name cut would be the name of somebody else: none rather */
+	if ( l_found && !(1 & vbk$strcpy(sizeof(l_c->name), l_c->name, l_pw.pw_name)) )
+		l_c->name [0] = '\0';
 
+	free(l_buf);
 	l_c->valid	= 1;
 
 	return	l_c->name [0] ? l_c->name : NULL;
@@ -145,9 +244,9 @@ static	const char *	s_vbk$gname	(
 			)
 {
 VBK$NAMC *	l_c = &s_gcache [a_gid % VBK$K_NAMCACHE];
-struct group	l_gr, *l_res = NULL;
-char		l_buf [4096];
-int		l_rc;
+struct group	l_gr;
+char *		l_buf;
+int		l_rc, l_found;
 
 	if ( a_err )
 		*a_err	= 0;
@@ -159,37 +258,46 @@ int		l_rc;
 	l_c->valid	= 0;
 	l_c->name [0]	= '\0';
 
-	if ( (l_rc = getgrgid_r(a_gid, &l_gr, l_buf, sizeof(l_buf), &l_res)) )
+	if ( (l_rc = s_vbk$getent(1, a_gid, NULL, NULL, &l_gr, &l_buf, &l_found)) )
 		{
 		if ( a_err )
 			*a_err	= l_rc;
 
-		/* Another error (ERANGE) is remembered as before: asked again it would fail again */
+		/* Another error (ERANGE past the largest buffer) is remembered: asked again it would fail again */
 		l_c->valid	= (l_rc != ENOMEM);
 
 		return	NULL;
 		}
 
-	if ( l_res )
-		vbk$strcpy(sizeof(l_c->name), l_c->name, l_gr.gr_name);
+	/* A name cut would be the name of somebody else: none rather */
+	if ( l_found && !(1 & vbk$strcpy(sizeof(l_c->name), l_c->name, l_gr.gr_name)) )
+		l_c->name [0] = '\0';
 
+	free(l_buf);
 	l_c->valid	= 1;
 
 	return	l_c->name [0] ? l_c->name : NULL;
 }
 
+/*
+**  The name of a user or a group id; NULL - none, or not looked up:
+**  <a_err> (may be NULL) receives the error then (ENOMEM - for want of
+**  memory, not remembered), 0 - the id has no name
+*/
 const char *	vbk$atr_uname	(
-		uint32_t	a_uid
+		uint32_t	a_uid,
+		int *		a_err
 			)
 {
-	return	s_vbk$uname(a_uid, NULL);
+	return	s_vbk$uname(a_uid, a_err);
 }
 
 const char *	vbk$atr_gname	(
-		uint32_t	a_gid
+		uint32_t	a_gid,
+		int *		a_err
 			)
 {
-	return	s_vbk$gname(a_gid, NULL);
+	return	s_vbk$gname(a_gid, a_err);
 }
 
 
@@ -648,9 +756,10 @@ int	vbk$atr_owner	(
 		gid_t *		a_gid
 			)
 {
-struct passwd	l_pw, *l_pres = NULL;
-struct group	l_gr, *l_gres = NULL;
-char		l_buf [4096];
+struct passwd	l_pw;
+struct group	l_gr;
+char *		l_buf;
+int		l_found, l_rc;
 
 	switch ( a_opts->ownmode )
 		{
@@ -667,11 +776,32 @@ char		l_buf [4096];
 	*a_uid	= a_attr->uid;
 	*a_gid	= a_attr->gid;
 
-	if ( a_attr->uname && !getpwnam_r(a_attr->uname, &l_pw, l_buf, sizeof(l_buf), &l_pres) && l_pres )
-		*a_uid	= l_pw.pw_uid;
+	/* By the names where this system has them - an entry larger than 4 KB too; one not looked up for want of memory is said */
+	if ( a_attr->uname )
+		{
+		if ( !(l_rc = s_vbk$getent(2, 0, a_attr->uname, &l_pw, NULL, &l_buf, &l_found)) )
+			{
+			if ( l_found )
+				*a_uid	= l_pw.pw_uid;
 
-	if ( a_attr->gname && !getgrnam_r(a_attr->gname, &l_gr, l_buf, sizeof(l_buf), &l_gres) && l_gres )
-		*a_gid	= l_gr.gr_gid;
+			free(l_buf);
+			}
+		else if ( l_rc == ENOMEM )
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		}
+
+	if ( a_attr->gname )
+		{
+		if ( !(l_rc = s_vbk$getent(3, 0, a_attr->gname, NULL, &l_gr, &l_buf, &l_found)) )
+			{
+			if ( l_found )
+				*a_gid	= l_gr.gr_gid;
+
+			free(l_buf);
+			}
+		else if ( l_rc == ENOMEM )
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		}
 
 	return	STS$K_SUCCESS;
 }

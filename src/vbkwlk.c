@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWLK"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -36,6 +36,14 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		A base that REALPATH cannot resolve - for want of memory (NOMEM) or
+**		another reason (OPENIN: the current directory removed, a name too
+**		long) - stops the walk with STS$K_FATAL: the save fails, a copy
+**		(VBKCPY) stops.  Before, the base was taken as it was given, and the
+**		journal of /RECORD keyed its files by a relative name (TheWorks todo
+**		of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		A directory that cannot be listed for want of memory (scandir
@@ -602,8 +610,9 @@ int		l_n, l_isdots = !strcmp(l_comp, "..."), l_status = STS$K_SUCCESS;
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- something has been handed over;
 **	STS$K_WARN	- the specification selected nothing;
-**	STS$K_FATAL	- the walk was stopped: by the action routine, or for
-**			  want of memory (NOMEM said).
+**	STS$K_FATAL	- the walk was stopped: by the action routine, for
+**			  want of memory (NOMEM said), or its base cannot be
+**			  resolved to an absolute name (OPENIN said).
 **--
 */
 int	vbk$walk	(
@@ -630,8 +639,9 @@ int		l_kind, l_status = STS$K_SUCCESS, l_n;
 
 	l_w.rootdev	= l_st.st_dev;
 
+	/* The journal keys the files by it: a base not resolved would key them by a relative name - the walk stops */
 	if ( !realpath(a_base, l_w.absbase) )
-		vbk$strcpy(sizeof(l_w.absbase), l_w.absbase, a_base);
+		return	(errno == ENOMEM) ? s_vbk$nomem() : ($VBKMSG(VBACKUP$_OPENIN, a_base, errno, strerror(errno)), STS$K_FATAL);
 
 	vbk$strcpy(sizeof(l_path), l_path, a_base);
 	l_plen	= strlen(l_path);

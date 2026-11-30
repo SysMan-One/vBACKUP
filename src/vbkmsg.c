@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKMSG"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -19,6 +19,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		CATCOUNT: the catalog of a saveset holds another number of entries
+**		than its TRAILER counts (NENTRIES).  VBK$TTY_CHECK: /CONFIRM is
+**		refused at the start when there is no terminal to ask at - before,
+**		VBK$CONFIRM took that for QUIT, and a save closed a short saveset as
+**		complete (TheWorks todos of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		BADNUM: after IVQUAL, the column of the value where $SCAN_FAO
@@ -199,7 +206,8 @@ static	EMSG_RECORD	s_msgtab [] = {
 	$VBKREC(VBACKUP$_XATTRSKIP,	"XATTRSKIP, File: !AZ - an extended attribute not saved: it cannot be read, or is longer than 64 KB (on Windows: a stream)"),
 	$VBKREC(VBACKUP$_ZCHECK,	"ZCHECK, Offset: !UQ - a record compressed did not decompress to the same octets: it is stored uncompressed (a fault of VBACKUP: report it)"),
 	$VBKREC(VBACKUP$_NOTINSTREAM,	"NOTINSTREAM, File: !AZ - not restored: the catalog has it, the record stream does not, though no block was lost"),
-	$VBKREC(VBACKUP$_BADNUM,	"BADNUM, Column: !UL - !AZ")
+	$VBKREC(VBACKUP$_BADNUM,	"BADNUM, Column: !UL - !AZ"),
+	$VBKREC(VBACKUP$_CATCOUNT,	"CATCOUNT, Saveset: !AZ - its catalog holds !UQ entries, its trailer counts !UQ: the catalog is damaged or incomplete")
 	};
 
 static	EMSG_RECORD_DESC	s_msgdsc = {
@@ -547,6 +555,36 @@ int	vbk$match	(
 			return	STS$K_SUCCESS;
 
 	return	STS$K_WARN;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Is there a terminal for /CONFIRM to ask at - the one VBK$CONFIRM
+**	opens, /dev/tty?  Asked once at the start: without one every
+**	question would be answered QUIT.
+**
+**  FORMAL PARAMETERS:
+**
+**	None.
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- there is;
+**	STS$K_ERROR	- there is not (errno says why).
+**--
+*/
+int	vbk$tty_check	(void)
+{
+int	l_fd;
+
+	if ( 0 > (l_fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC)) )
+		return	STS$K_ERROR;
+
+	close(l_fd);
+
+	return	STS$K_SUCCESS;
 }
 
 

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKJNL"
-#define	__IDENT__	"X01-17"
-#define	__REV__		"1.17.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -29,6 +29,14 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBK$JNL_REBUILD: an item of an SSET, a base, a saveset or a file not
+**		recorded for want of memory is NOMEM, and the journal is not written
+**		(the old one stands); before, the journal was written without them.
+**		The entries of each catalog are set against NENTRIES (CATCOUNT).
+**		VBK$JNL_SSET short of memory keeps the body it had - it was lost
+**		(TheWorks todos of 29-NOV-2026).
 **
 **	X01-17		 6-OCT-2026	RRL
 **		Windows: no tm_gmtoff there, VBK$W_GMTOFF; a base "C:/dir" is
@@ -409,8 +417,14 @@ VBK$TLVB *	l_t = NULL;
 		}
 
 	/* The body is copied as it stands: one item, the whole of it, then taken apart again */
-	if ( !(l_t->buf = realloc(l_t->buf, a_len ? a_len : 1)) )
+	{
+	uint8_t *	l_p;
+
+	if ( !(l_p = realloc(l_t->buf, a_len ? a_len : 1)) )
 		return	STS$K_FATAL;
+
+	l_t->buf = l_p;
+	}
 
 	memcpy(l_t->buf, a_body, a_len);
 	l_t->len	= l_t->sz = a_len;
@@ -773,6 +787,7 @@ int	vbk$jnl_rebuild	(
 {
 VBK$JNL		l_jnl = {0};
 uint64_t	l_nrec = 0;
+int		l_ok = 1;
 
 	if ( !(1 & vbk$jnl_open(&l_jnl, a_opts->jnlspec, 1)) )
 		return	STS$K_ERROR;
@@ -785,8 +800,9 @@ uint64_t	l_nrec = 0;
 		VBK$TIME	l_created = {0};
 		char *		l_base [VBACKUP$K_MAXSPEC] = {0};
 		char		l_abs [VBACKUP$K_SZ_PATH];
-		const char *	l_spec = a_opts->input [l_i];
+		const char *	l_spec = a_opts->input [l_i], *l_abspec;
 		const uint8_t *	l_body, *l_val;
+		uint64_t	l_count = 0, l_nent;
 		uint32_t	l_len, l_pos = 0, l_vlen, l_nbase = 0, l_bare = 0;
 		uint16_t	l_type, l_tag;
 		int		l_status;
@@ -816,9 +832,12 @@ uint64_t	l_nrec = 0;
 			continue;
 			}
 
-		/* The SSET: what the SUMMARY and the TRAILER say of the saveset */
-		vbk$tlv_put(&l_sset, VBK$K_TAG_SSUUID, VBK$K_UUIDSZ, l_rctx.ssuuid);
-		vbk$tlv_str(&l_sset, VBK$K_TAG_SPEC, realpath(l_spec, l_abs) ? l_abs : l_spec);
+		/* The SSET: what the SUMMARY and the TRAILER say of the saveset; one short of an item is none */
+		if ( !(l_abspec = realpath(l_spec, l_abs)) && (errno == ENOMEM) )
+			l_ok	= 0;
+
+		l_ok &= vbk$tlv_put(&l_sset, VBK$K_TAG_SSUUID, VBK$K_UUIDSZ, l_rctx.ssuuid);
+		l_ok &= vbk$tlv_str(&l_sset, VBK$K_TAG_SPEC, l_abspec ? l_abspec : l_spec);
 
 		while ( 1 & vbk$tlv_next(l_rctx.summary, l_rctx.sumlen, &l_pos, &l_tag, &l_vlen, &l_val) )
 			{
@@ -830,13 +849,13 @@ uint64_t	l_nrec = 0;
 					break;
 
 				case	VBK$K_TAG_BASE:
-					if ( l_nbase < VBACKUP$K_MAXSPEC )
-						l_base [l_nbase++] = strndup((const char *) l_val, l_vlen);
+					if ( (l_nbase < VBACKUP$K_MAXSPEC) && !(l_base [l_nbase++] = strndup((const char *) l_val, l_vlen)) )
+						l_ok	= 0;
 					/* Fall through */
 
 				case	VBK$K_TAG_KIND:
 				case	VBK$K_TAG_FILTER:
-					vbk$tlv_put(&l_sset, l_tag, l_vlen, l_val);
+					l_ok &= vbk$tlv_put(&l_sset, l_tag, l_vlen, l_val);
 					break;
 				}
 			}
@@ -846,22 +865,26 @@ uint64_t	l_nrec = 0;
 			switch ( l_tag )
 				{
 				case	VBK$K_TAG_NFILES:
-				case	VBK$K_TAG_NBYTES:	vbk$tlv_put(&l_sset, l_tag, l_vlen, l_val);			break;
+				case	VBK$K_TAG_NBYTES:	l_ok &= vbk$tlv_put(&l_sset, l_tag, l_vlen, l_val);		break;
 				case	VBK$K_TAG_CATVOL:	l_loc.vol = (uint32_t) vbk$tlv_getu(l_vlen, l_val);	break;
 				case	VBK$K_TAG_CATBLK:	l_loc.blk = vbk$tlv_getu(l_vlen, l_val);		break;
 				case	VBK$K_TAG_CATOFF:	l_loc.off = (uint32_t) vbk$tlv_getu(l_vlen, l_val);	break;
 				}
 			}
 
-		vbk$jnl_sset(&l_jnl, l_sset.buf, l_sset.len);
+		if ( l_ok )
+			l_ok &= vbk$jnl_sset(&l_jnl, l_sset.buf, l_sset.len);
+
 		vbk$tlv_free(&l_sset);
 
 		/* The files: those saved OK, with what the journal needs of them */
-		if ( 1 & vbk$rd_seek(&l_rctx, &l_loc) )
-			while ( (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) && (l_type != VBK$K_RT_END) )
+		if ( l_ok && (1 & vbk$rd_seek(&l_rctx, &l_loc)) )
+			while ( l_ok && (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) && (l_type != VBK$K_RT_END) )
 				{
 				if ( l_type != VBK$K_RT_CATALOG )
 					continue;
+
+				l_count	+= vbk$cat_count(l_body, l_len);
 
 				for ( uint32_t l_off = 0; (l_off + 4) <= l_len; )
 					{
@@ -897,7 +920,7 @@ uint64_t	l_nrec = 0;
 							/* The later saveset wins, whatever order they were given in */
 							if ( !l_old || (l_old->recorded.sec <= l_created.sec) )
 								{
-								vbk$jnl_put(&l_jnl, l_path, &l_st);
+								l_ok &= vbk$jnl_put(&l_jnl, l_path, &l_st);
 								l_nrec++;
 								}
 							}
@@ -910,10 +933,27 @@ uint64_t	l_nrec = 0;
 		if ( l_bare )
 			$VBKMSG(VBACKUP$_NOINODE, l_spec, l_bare);
 
+		/* A catalog short of entries: its files missing are saved again by the next /SINCE=BACKUP - said all the same */
+		if ( l_ok && !(1 & vbk$rd_catcount(&l_rctx, l_count, &l_nent)) )
+			$VBKMSG(VBACKUP$_CATCOUNT, l_spec, l_count, l_nent);
+
 		for ( uint32_t i = 0; i < l_nbase; i++ )
 			free(l_base [i]);
 
 		vbk$rd_close(&l_rctx);
+
+		if ( !l_ok )
+			break;
+		}
+
+	/* Short of memory on the way: the journal is not written short - the old one stands */
+	if ( !l_ok )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		l_ok	= $VBKMSG(VBACKUP$_JNLERR, l_jnl.spec, "is not written", ENOMEM, strerror(ENOMEM));
+		vbk$jnl_close(&l_jnl);
+
+		return	l_ok;
 		}
 
 	if ( 1 & vbk$jnl_commit(&l_jnl) )

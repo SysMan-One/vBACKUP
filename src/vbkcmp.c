@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKCMP"
-#define	__IDENT__	"X01-23"
-#define	__REV__		"1.23.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -27,6 +27,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The entries of the catalog - at its place, or of a stream as they
+**		come - are set against NENTRIES of the TRAILER: a catalog short of
+**		them is a difference (CATCOUNT), not a saveset that agreed with the
+**		disk (TheWorks todo of 29-NOV-2026).
 **
 **	X01-23		 7-OCT-2026	RRL
 **		Compare in batch mode (VBK$RD_BATCH).
@@ -86,6 +92,7 @@ typedef struct vbk_cmp_t
 	uint8_t *	seen;			/* FILENOs of the FILE records read, a bit each	*/
 	uint32_t	seensz;
 	int		lossy;			/* Records were lost on the way			*/
+	uint64_t	ncat;			/* The entries of the catalog met		*/
 } VBK$CMP;
 
 
@@ -381,6 +388,8 @@ VBK$OPTS *	l_o = a_cmp->opts;
 VBK$ATTR	l_attr;
 const char *	l_dir;
 
+	a_cmp->ncat += vbk$cat_count(a_body, a_len);
+
 	for ( uint32_t l_off = 0; (l_off + 4) <= a_len; )
 		{
 		uint32_t	l_elen = vbk$get32(a_body + l_off);
@@ -420,6 +429,7 @@ VBK$LOC		l_loc = {0};
 const uint8_t *	l_val, *l_body;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
+uint64_t	l_nent;
 int		l_hole;
 
 	if ( !a_cmp->rctx.trailer || a_cmp->rctx.isstream )
@@ -456,6 +466,11 @@ int		l_hole;
 		a_cmp->ndiff++;
 		$VBKMSG(VBACKUP$_UNNAMED, a_spec, "its catalog is damaged");
 		}
+	else if ( !(1 & vbk$rd_catcount(&a_cmp->rctx, a_cmp->ncat, &l_nent)) )
+		{
+		a_cmp->ndiff++;
+		$VBKMSG(VBACKUP$_CATCOUNT, a_spec, a_cmp->ncat, l_nent);
+		}
 }
 
 
@@ -468,7 +483,8 @@ VBK$CMP *	l_cmp;
 const uint8_t *	l_body, *l_val;
 uint32_t	l_len, l_pos = 0, l_vlen;
 uint16_t	l_type, l_tag;
-int		l_status;
+uint64_t	l_nent;
+int		l_status, l_scat = 0, l_shole = 0;
 
 	if ( !(l_cmp = calloc(1, sizeof(*l_cmp))) || !(l_cmp->buf = malloc(VBK$K_MAXDATA)) )
 		return	$VBKMSG(VBACKUP$_NOMEM, errno, strerror(errno));
@@ -529,6 +545,8 @@ int		l_status;
 			{
 			/* A stream: its catalog as it comes, all the FILE records before it */
 			s_vbk$done(l_cmp);
+			l_scat	= 1;
+			l_shole	|= l_cmp->rctx.resync;
 			s_vbk$catcmp(l_cmp, l_body, l_len);
 			}
 		else if ( (l_type == VBK$K_RT_CATALOG) || (l_type == VBK$K_RT_END) )
@@ -538,6 +556,19 @@ int		l_status;
 	s_vbk$done(l_cmp);
 	l_cmp->lossy |= (l_cmp->rctx.nlost != 0);
 	s_vbk$catpass(l_cmp, a_saveset);
+
+	/* A stream knows its TRAILER - NENTRIES too - only at its end: read on past END to it */
+	if ( l_cmp->rctx.isstream && l_scat && !l_shole )
+		{
+		while ( !l_cmp->rctx.trailer && (1 & vbk$rd_next(&l_cmp->rctx, &l_type, &l_body, &l_len, NULL)) )
+			;
+
+		if ( !(1 & vbk$rd_catcount(&l_cmp->rctx, l_cmp->ncat, &l_nent)) )
+			{
+			l_cmp->ndiff++;
+			$VBKMSG(VBACKUP$_CATCOUNT, a_saveset, l_cmp->ncat, l_nent);
+			}
+		}
 
 	/* Always: a command says what it did, not only under /LOG */
 	$VBKMSG(VBACKUP$_CMPSUMM, l_cmp->nfiles, l_cmp->ndiff);

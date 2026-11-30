@@ -1967,8 +1967,15 @@ Asks at the terminal before every file is processed:
 Answer `YES`, `NO`, `QUIT` or `ALL`; the first letter is enough, and an
 empty answer is `NO`. `ALL` processes the rest without asking. `QUIT`
 stops the operation; a save stopped so still closes its saveset properly.
-When there is no terminal, the answer is `QUIT`. `/CONFIRM` is refused on a
-restore `/IMAGE` (CONFQUAL).
+
+The questions go to the terminal of the session (`/dev/tty`), not to the
+standard input: a saveset may come from a pipe and the answers still from
+the keyboard. When the command has no terminal at all - it runs from cron,
+from a batch queue, over `ssh` without `-t`, under `setsid` - `/CONFIRM`
+is refused before anything is done (QUALUSE): no file is touched and no
+saveset is begun. (Before X.01-26 every question was then answered `QUIT`,
+and a save closed a saveset short of the files not yet asked about, with
+success.) `/CONFIRM` is refused on a restore `/IMAGE` (CONFQUAL).
 
 **Example**
 
@@ -2648,6 +2655,11 @@ Specifies the owner of the restored or copied files.
 `ORIGINAL` and `DEFAULT` may be abbreviated. An unknown user is reported
 with IVQUAL; an owner that cannot be set, with ATTRERR.
 
+The names of the owner and the group are saved with every file, and looked
+up again on a restore, however large their entries in the user and group
+database are (a group of thousands of members takes more than 4 KB: before
+X.01-26 its files were saved without the group name).
+
 **Example**
 
 ```
@@ -3320,6 +3332,35 @@ of important savesets.
 
 ---
 
+**CATCOUNT**, Saveset: *saveset* - its catalog holds *n* entries, its trailer counts *m*: the catalog is damaged or incomplete
+
+**Facility:** VBACKUP. **Severity:** Error.
+
+**Explanation:** The trailer of a saveset counts the entries of its catalog
+(NENTRIES), and the catalog read holds another number: entries are missing.
+The record stream of the saveset is still read whole, so a restore of all of
+it restores every file the stream holds; what the catalog alone is used for
+is not trusted:
+
+- `/LIST` lists what the catalog holds - the listing is short;
+- a restore names fewer files that the stream lacked;
+- `/COMPARE` and `/VERIFY` count it as a difference;
+- `/INCREMENTAL` refuses the saveset (NOTINCR): it would delete the files
+  the catalog lacks as removed since;
+- `/EXTRACT` of a name not in the catalog searches the record stream;
+- the rebuild of a journal records only the files of the catalog (the rest
+  are saved again by the next `/SINCE=BACKUP`);
+- `vbkx` says it in its own words and reads the whole saveset.
+
+A save of VBACKUP X.01-26 or later never writes such a saveset: a catalog
+spool it cannot write or read back whole fails the save (WRITERR or READERR,
+FATALSAVE). An older one could, when its temporary catalog spool failed.
+
+**User Action:** Restore from the saveset without `/INCREMENTAL` and list it
+with `vbkx l`, which reads the whole stream then; make a new full save.
+
+---
+
 **CMPSUMM**, Files: *n*, Differences: *n* - compared
 
 **Facility:** VBACKUP. **Severity:** Informational.
@@ -3774,8 +3815,11 @@ understands.
 given, and no home directory`; `cannot make its directory`; `cannot be
 opened` (the journal or its lock file); `cannot be locked`; `cannot be read,
 or is too short`; `is no journal, or is damaged`; `cannot be created`,
-`cannot be written` (the temporary file); `cannot be replaced`. A save with
-`/SINCE=BACKUP` or `/RECORD` that cannot open the journal is not made.
+`cannot be written` (the temporary file); `cannot be replaced`; `is not
+written` - a save `/RECORD` (or a rebuild) had no memory for an item of the
+journal: the saveset is complete, the journal stays as it was (the files are
+saved again by the next `/SINCE=BACKUP`). A save with `/SINCE=BACKUP` or
+`/RECORD` that cannot open the journal is not made.
 
 **User Action:** Correct the cause given by *reason*. A damaged journal can
 be rebuilt: delete it and give the savesets with `/RECORD`.
@@ -3923,9 +3967,12 @@ completion code 2. A save that has begun writing its saveset - memory short
 in the walk of a directory, for a file, a catalog entry or a record, or in
 the ring of the compression - ends with FATALSAVE and leaves the saveset
 without a TRAILER: `/LIST` and a restore of it report NOTRAILER, so it is
-never taken for a complete one. Short before the saveset is created, the
-save ends with NOMEM alone and writes nothing. A compression that has no
-memory for its work stores that record as it is; the save goes on.
+never taken for a complete one. Short before the saveset is created - also
+for the name of the user or the absolute name of a base that go into the
+SUMMARY - the save ends with NOMEM alone and writes nothing. Short for an
+item of the journal of `/RECORD`, after the saveset is complete: JNLERR
+follows and the journal is not written. A compression that has no memory
+for its work stores that record as it is; the save goes on.
 
 **User Action:** Free memory, or raise the limits of the process, and repeat
 the operation.
@@ -4071,7 +4118,10 @@ or exclude it.
 of a specification during a save or a copy, a saveset, a device of a
 `/PHYSICAL` save, the input of a save `/IMAGE`, a file being compared; or the
 name is too long (errno 36). When the input of a command does not exist
-and no output is given, OPENIN reports it with errno 2.
+and no output is given, OPENIN reports it with errno 2. A base of a save or
+a copy whose absolute name cannot be found (the current directory was
+removed, the name is too long) stops the operation: a save ends with
+FATALSAVE, since the journal keys the files by that name.
 
 **User Action:** Check the name and the permissions.
 
@@ -4289,7 +4339,8 @@ a copy of a saveset (`the input must be one saveset (or -), and there must
 be an output`); `/PHYSICAL` or `/IMAGE` with more than one input (`one input - one device or volume - a
 saveset`) or more than one saveset (`one saveset at a time`); `/ORIGINAL`
 with an output specifier, or with `/INCREMENTAL` and a saveset of several
-bases.
+bases; `/CONFIRM` when the command has no terminal to ask at (`there is no
+terminal to ask at (/dev/tty): give it only in an interactive session`).
 
 On Windows, `not on Windows` is said of `/PHYSICAL` and `/IMAGE`:
 `vbackup.exe` has neither (section 1.17).
@@ -4305,6 +4356,9 @@ On Windows, `not on Windows` is said of `/PHYSICAL` and `/IMAGE`:
 **Explanation:** A read failed: a file being saved (it is saved with the
 status READERR up to the failure, and is not recorded in the journal), a
 file being copied or compared, or the temporary catalog spool of a save.
+The catalog spool read back short (`fewer entries than were spooled`) or
+failing fails the save: FATALSAVE follows and the saveset has no trailer,
+never a catalog short of entries.
 
 **User Action:** Check the device and the file; save the file again.
 
@@ -4564,9 +4618,10 @@ Section 3.16 describes.
 **Facility:** VBACKUP. **Severity:** Error.
 
 **Explanation:** A write failed: a volume of the saveset (the save then ends
-with FATALSAVE), the catalog spool, a restored or extracted file, the
-standard output, the listing file, or the output device of a `/PHYSICAL`
-restore.
+with FATALSAVE), the catalog spool (also when only its last flush, just
+before the catalog is written, fails - the save ends with FATALSAVE too), a
+restored or extracted file, the standard output, the listing file, or the
+output device of a `/PHYSICAL` restore.
 
 **User Action:** Most often the output is full (errno 28): free space, or cut
 the saveset into volumes, and repeat the operation.
@@ -5034,7 +5089,7 @@ for the standard input), then the options and names in any order.
 
 | Command | Action |
 |---|---|
-| `l` | Lists the files, one line each, from the catalog (or from the stream when there is none). |
+| `l` | Lists the files, one line each, from the catalog (or from the stream when there is none, or when it lacks entries its trailer counts - said, exit status 1). |
 | `x` | Extracts all files in one pass, or only the names given, each reached through the catalog. A directory name takes everything below it. |
 | `p` | Writes one file to the standard output. |
 | `t` | Reads the whole saveset and checks every checksum; on success displays *saveset*`: all files read, all checksums match`. A file of the catalog the stream did not give is named, and the check fails. |

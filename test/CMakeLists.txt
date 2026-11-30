@@ -8,6 +8,10 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-25 : FAULT, the catalog spool failing, a catalog short of an
+#					entry before the readers, /CONFIRM without a terminal, a base
+#					not resolved, names past 4 KB (TheWorks todos of 29-NOV-2026).
+#
 #		29-NOV-2026	RRL	X-24 : NOMEM, an out-of-memory at every allocation of a save
 #					(TheWorks todo of 29-NOV-2026).
 #
@@ -215,3 +219,19 @@ add_test(NAME nomem
 		NOMEM=$<TARGET_FILE:nomem>
 		SCRATCH=${VBACKUP_TESTDIR}/nomem.d
 		sh ${CMAKE_CURRENT_SOURCE_DIR}/nomem.sh)
+
+#	FAULT: the catalog spool of a save failing its writes or its reads (test/fault.c, by LD_PRELOAD), a
+#	catalog short of an entry under its TRAILER (test/catcut.c) before every reader, /CONFIRM without a
+#	terminal, a base not resolved, names larger than 4 KB (TheWorks todos of 29-NOV-2026)
+add_library(fault MODULE fault.c)
+target_link_libraries(fault PRIVATE vbackup_options ${CMAKE_DL_LIBS})
+add_executable(catcut catcut.c)
+target_link_libraries(catcut PRIVATE vbkcore vbackup_options)
+add_test(NAME fault
+	COMMAND ${CMAKE_COMMAND} -E env
+		VBACKUP=$<TARGET_FILE:vbackup>
+		VBKX=$<TARGET_FILE:vbkx>
+		FAULT=$<TARGET_FILE:fault>
+		CATCUT=$<TARGET_FILE:catcut>
+		SCRATCH=${VBACKUP_TESTDIR}/fault.d
+		sh ${CMAKE_CURRENT_SOURCE_DIR}/fault.sh)

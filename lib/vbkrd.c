@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRD"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -31,6 +31,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		VBK$RD_CATCOUNT, VBK$CAT_COUNT: the entries of a catalog read set
+**		against NENTRIES of the TRAILER.  No reader compared them before: a
+**		catalog short of entries under a whole TRAILER passed for the whole
+**		saveset (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		The standard input ("-") is the caller's: neither VBK$RD_OPEN nor
@@ -2361,4 +2367,87 @@ int		l_status;
 	a_ctx->pendrs	= 1;
 
 	return	STS$K_WARN;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The entries of one CATALOG record body: those whose length fits
+**	in the body (a u32 length, then the TLV items of the entry).
+**
+**  FORMAL PARAMETERS:
+**
+**	a_body		The body of the record
+**	a_len		Its length
+**
+**  RETURN VALUE:
+**	The count; an entry that runs past the body ends it, uncounted.
+**--
+*/
+uint32_t	vbk$cat_count	(
+	const	uint8_t *	a_body,
+		uint32_t	a_len
+			)
+{
+uint32_t	l_n = 0;
+
+	for ( uint32_t l_off = 0; (l_off + 4) <= a_len; l_n++ )
+		{
+		uint32_t	l_elen = vbk$get32(a_body + l_off);
+
+		if ( l_elen > (a_len - l_off - 4) )
+			break;
+
+		l_off	+= 4 + l_elen;
+		}
+
+	return	l_n;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Set the count of the entries a reader found in the catalog against
+**	NENTRIES of the TRAILER.  A saveset without a TRAILER, or one whose
+**	TRAILER has no NENTRIES, has nothing to set it against.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ctx		The context: its TRAILER
+**	a_count		The entries the reader found
+**	a_nentries	Receives NENTRIES (0 - none said)
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- the same, or nothing to set it against;
+**	STS$K_ERROR	- not the same: the catalog is damaged or short.
+**--
+*/
+int	vbk$rd_catcount	(
+	const	VBK$RCTX *	a_ctx,
+		uint64_t	a_count,
+		uint64_t *	a_nentries
+			)
+{
+const uint8_t *	l_val;
+uint32_t	l_pos = 0, l_vlen;
+uint16_t	l_tag;
+
+	*a_nentries = 0;
+
+	if ( !a_ctx->trailer )
+		return	STS$K_SUCCESS;
+
+	while ( 1 & vbk$tlv_next(a_ctx->trailer, a_ctx->trllen, &l_pos, &l_tag, &l_vlen, &l_val) )
+		if ( l_tag == VBK$K_TAG_NENTRIES )
+			{
+			*a_nentries = vbk$tlv_getu(l_vlen, l_val);
+
+			return	(*a_nentries == a_count) ? STS$K_SUCCESS : STS$K_ERROR;
+			}
+
+	return	STS$K_SUCCESS;
 }

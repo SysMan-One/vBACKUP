@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKLST"
-#define	__IDENT__	"X01-19"
-#define	__REV__		"1.19.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -23,6 +23,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		The entries of the catalog are counted and set against NENTRIES of
+**		the TRAILER: a catalog short of them is said (CATCOUNT, an error),
+**		not listed as the whole saveset (TheWorks todo of 29-NOV-2026).
 **
 **	X01-19		 6-OCT-2026	RRL
 **		The codec of the SUMMARY: LZ4, Deflate or LZMA.
@@ -327,6 +332,7 @@ static	int	s_vbk$fromcat	(
 {
 VBK$LOC		l_loc = {0};
 VBK$ATTR	l_attr;
+uint64_t	l_count = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
 const uint8_t *	l_val, *l_body;
@@ -352,6 +358,8 @@ const uint8_t *	l_val, *l_body;
 		if ( l_type != VBK$K_RT_CATALOG )
 			continue;
 
+		l_count	+= vbk$cat_count(l_body, l_len);
+
 		for ( uint32_t l_off = 0; (l_off + 4) <= l_len; )
 			{
 			uint32_t	l_elen = vbk$get32(l_body + l_off);
@@ -365,6 +373,10 @@ const uint8_t *	l_val, *l_body;
 			l_off	+= 4 + l_elen;
 			}
 		}
+
+	/* Fewer entries than the TRAILER counts: the listing is short, and that is said */
+	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
+		return	$VBKMSG(VBACKUP$_CATCOUNT, a_lst->opts->input [0], l_count, l_nent);
 
 	return	STS$K_SUCCESS;
 }

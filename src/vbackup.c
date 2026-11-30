@@ -42,6 +42,19 @@
 **  MODIFICATION HISTORY:
 **
 **	X.01-26		29-NOV-2026	RRL
+**		/CONFIRM is refused at the start (QUALUSE) when there is no terminal
+**		to ask at (VBK$TTY_CHECK): every answer was QUIT, and a save closed
+**		a short saveset with success.  In the modules (X.01-26 not yet
+**		released): a catalog spool that fails its flush or its read fails the
+**		save; the readers - /LIST, the restore, /VERIFY and /COMPARE, the
+**		journal rebuild, vbkx - set the entries of a catalog against NENTRIES
+**		of the TRAILER (CATCOUNT; VBKSAV, VBKRD, VBKLST, VBKRST, VBKCMP,
+**		VBKJNL, VBKX).  A base REALPATH cannot resolve stops the walk; the
+**		USER of the SUMMARY and the items of the journal of /RECORD short of
+**		memory fail (VBKWLK, VBKSAV, VBKJNL).  The names of owners are looked
+**		up with a buffer that grows on ERANGE (VBKATR) (TheWorks todos of
+**		29-NOV-2026).
+**
 **		In the modules (this one unchanged, X.01-26 not yet released): an
 **		out-of-memory on the way of a save - the walk, a catalog entry, the
 **		hard link table, a record body, a group of small files, the ring of
@@ -758,6 +771,10 @@ ASC		l_val;
 
 	if ( s_vbk$present(a_clictx, VBACKUP$K_QUAL_CONFIRM, &l_neg) )
 		a_opts->confirm	= !l_neg;
+
+	/* /CONFIRM asks at the terminal: without one each answer would be QUIT - a save cut short - so none is begun */
+	if ( a_opts->confirm && !(1 & vbk$tty_check()) )
+		return	$VBKMSG(VBACKUP$_QUALUSE, "CONFIRM", "there is no terminal to ask at (/dev/tty): give it only in an interactive session");
 
 	if ( s_vbk$present(a_clictx, VBACKUP$K_QUAL_REPLACE, &l_neg) )
 		a_opts->replace	= !l_neg;

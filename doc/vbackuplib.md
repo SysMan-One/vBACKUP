@@ -661,7 +661,9 @@ the totals, and how it ended and how long it took
 ## /CONFIRM -- ask before every file
 
 Asks at the terminal before every file: answer YES, NO, QUIT or ALL.
-An empty answer is NO.
+An empty answer is NO. Without a terminal (cron, a batch job, ssh
+without -t) /CONFIRM is refused at once with %VBACKUP-E-QUALUSE, and
+nothing is done.
 
 ## /REPLACE -- overwrite what is there
 
@@ -1214,6 +1216,15 @@ saveset; and report it, with the saveset. /COMPARE and /VERIFY report
 such a file with COMPARERR and count it as a difference; vbkx says
 "not extracted: the catalog has it, the record stream does not".
 
+**%VBACKUP-E-CATCOUNT.** The trailer of the saveset counts more
+catalog entries than its catalog holds: the catalog is short. The
+files are still in the record stream, and a plain restore restores
+them all; but /LIST shows only what the catalog holds, /INCREMENTAL
+refuses the saveset (it would delete what the catalog lacks), and
+/COMPARE counts a difference. A VBACKUP of X.01-26 or later never
+writes such a saveset. List it with "vbkx l", which then reads the
+whole stream, and make a new full save.
+
 **%VBACKUP-W-UNNAMED.** Blocks were lost, and the saveset has no
 catalog, or its catalog was damaged too. Some files may be missing
 from the output, and VBACKUP cannot name them all. Compare the output
@@ -1315,6 +1326,7 @@ that were in the cache stay there.
 %VBACKUP-E-FILDAMAGED   a file is incomplete: data was lost
 %VBACKUP-E-FILLOST      a file was not restored: its records were lost
 %VBACKUP-E-NOTINSTREAM  a file of the catalog is not in the record stream
+%VBACKUP-E-CATCOUNT     the catalog does not hold the entries the trailer counts
 %VBACKUP-W-UNNAMED      files were lost and cannot all be named
 %VBACKUP-E-PHYSMOUNTED  /PHYSICAL: the device is mounted
 %VBACKUP-E-PHYSHELD     /PHYSICAL: the device is in use (LVM, RAID, swap)
