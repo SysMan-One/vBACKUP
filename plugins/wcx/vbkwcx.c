@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWCX"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -107,6 +107,11 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL)
+**		is E_NO_MEMORY for the file in hand and every call after; before, it was
+**		taken for a bad record - E_BAD_DATA (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		No memory while the archive is read - VBK$RD_NEXT STS$K_FATAL, an entry
@@ -1608,7 +1613,13 @@ int		l_damaged = 0, l_fend = 0, l_hasfcrc = 0, l_status;
 
 		if ( (l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ) )
 			{
-			if ( STS$K_SUCCESS != vbk$data_get(l_type, l_body, l_len, a_arc->zbuf, &l_dfno, &l_off, &l_data, &l_n) )
+			int	l_dget;
+
+			/* No memory to decompress it: not a bad record */
+			if ( STS$K_FATAL == (l_dget = vbk$data_get(l_type, l_body, l_len, a_arc->zbuf, &l_dfno, &l_off, &l_data, &l_n)) )
+				return	a_arc->nomem = 1, WCX$K_E_NO_MEMORY;
+
+			if ( l_dget != STS$K_SUCCESS )
 				{
 				l_damaged = 1;
 				continue;

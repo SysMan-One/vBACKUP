@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKLZ4"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -30,6 +30,12 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		VBK$DATA_GET: a DATAZ record the decoder had no memory for (LZMA,
+**		STS$K_FATAL) is STS$K_FATAL, not STS$K_ERROR - its readers took it for
+**		a bad record, the file for damaged; VBK$DATA_UNPACK and
+**		VBK$DATA_SALVAGE said to pass it on (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		VBK$DATA_PACK: the check that cannot decompress for want of memory
@@ -290,7 +296,8 @@ static	int	s_vbk$unpack	(
 }
 
 /*
-**  The same, for the readers of a SOLID record
+**  The same, for the readers of a SOLID record.  STS$K_FATAL - no memory
+**  (the LZMA decoder): not a bad record
 */
 int	vbk$data_unpack	(
 		uint32_t	a_codec,
@@ -306,7 +313,8 @@ int	vbk$data_unpack	(
 
 /*
 **  A compressed stream of which only the beginning is there: the octets
-**  that came of it as it is, <a_got>; never one guessed past its end
+**  that came of it as it is, <a_got>; never one guessed past its end.
+**  STS$K_FATAL - no memory (the LZMA decoder), nothing had of it
 */
 int	vbk$data_salvage	(
 		uint32_t	a_codec,
@@ -575,7 +583,10 @@ uint32_t	l_got;
 **	STS$K_WARN	- not a data record;
 **	STS$K_ERROR	- a data record that is bad: too short, an unknown
 **			  codec, a length beyond VBK$K_MAXDATA, a block that
-**			  does not decompress.  Its file is incomplete.
+**			  does not decompress.  Its file is incomplete;
+**	STS$K_FATAL	- no memory to decompress it (the LZMA decoder): the
+**			  record says nothing of the saveset, the reading is
+**			  to stop.
 **--
 */
 int	vbk$data_get	(
@@ -590,6 +601,7 @@ int	vbk$data_get	(
 			)
 {
 uint32_t	l_raw;
+int		l_status;
 
 	if ( a_type == VBK$K_RT_DATA )
 		{
@@ -618,8 +630,8 @@ uint32_t	l_raw;
 		return	STS$K_ERROR;
 
 	/* An unknown codec: the file is reported damaged, never filled with wrong octets */
-	if ( STS$K_SUCCESS != s_vbk$unpack(vbk$get32(a_body + 4), a_body + VBK$K_DATAZHDR, a_len - VBK$K_DATAZHDR, a_scratch, l_raw) )
-		return	STS$K_ERROR;
+	if ( STS$K_SUCCESS != (l_status = s_vbk$unpack(vbk$get32(a_body + 4), a_body + VBK$K_DATAZHDR, a_len - VBK$K_DATAZHDR, a_scratch, l_raw)) )
+		return	(l_status == STS$K_FATAL) ? STS$K_FATAL : STS$K_ERROR;
 
 	*a_data	= a_scratch;
 	*a_n	= l_raw;

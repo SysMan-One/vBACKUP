@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRD"
-#define	__IDENT__	"X.01-26ECO04"
-#define	__REV__		"1.26.4"
+#define	__IDENT__	"X.01-26ECO05"
+#define	__REV__		"1.26.5"
 
 /*
 **++
@@ -31,6 +31,15 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		A SOLID or a DATAZ the decoder had no memory for (LZMA, STS$K_FATAL) is
+**		no memory - VBK$RD_NEXT STS$K_FATAL with ERR ENOMEM - not a bad record:
+**		S_VBK$SOLOPEN, S_VBK$SOLCUT (its buffer too, was STS$K_ERROR), and in
+**		batch mode S_VBK$BJOB (its buffer too) for the slot, said when the slot
+**		is handed out.  Before, the SOLID was BADREC and its files lost, a
+**		DATAZ of the batch was decompressed again by its reader (TheWorks todo
+**		of 29-NOV-2026).
 **
 **	X.01-26ECO04	29-NOV-2026	RRL
 **		No memory while a saveset is opened is STS$K_FATAL with ERR ENOMEM on
@@ -1676,7 +1685,8 @@ int		l_status;
 /*
 **  A SOLID record (format.md 6.12) opened: its records decompressed into
 **  SOL, to be returned one by one.  STS$K_ERROR - it does not open: an
-**  unknown codec, a length out of bounds, a stream that is not right.
+**  unknown codec, a length out of bounds, a stream that is not right;
+**  STS$K_FATAL - no memory, for its buffer or the decoder (ERR ENOMEM).
 */
 static	int	s_vbk$solopen	(
 		VBK$RCTX *	a_ctx,
@@ -1685,6 +1695,7 @@ static	int	s_vbk$solopen	(
 			)
 {
 uint32_t	l_raw;
+int		l_status;
 
 	a_ctx->sollen = a_ctx->solpos = 0;
 
@@ -1707,7 +1718,10 @@ uint32_t	l_raw;
 
 	a_ctx->sol	= a_ctx->solbuf;
 
-	if ( STS$K_SUCCESS != vbk$data_unpack(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_len - VBK$K_SOLIDHDR, a_ctx->sol, l_raw) )
+	if ( STS$K_FATAL == (l_status = vbk$data_unpack(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_len - VBK$K_SOLIDHDR, a_ctx->sol, l_raw)) )
+		return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
+	if ( l_status != STS$K_SUCCESS )
 		return	STS$K_ERROR;
 
 	a_ctx->sollen	= l_raw;
@@ -1719,7 +1733,8 @@ uint32_t	l_raw;
 /*
 **  A SOLID of which only <a_got> octets of the body are there, a gap after
 **  them: the beginning of its stream decompressed, as far as it is right.
-**  STS$K_ERROR - nothing to be had of it.
+**  STS$K_ERROR - nothing to be had of it; STS$K_FATAL - no memory, for its
+**  buffer or the decoder (ERR ENOMEM).
 */
 static	int	s_vbk$solcut	(
 		VBK$RCTX *	a_ctx,
@@ -1742,7 +1757,7 @@ uint32_t	l_raw, l_good = 0;
 		uint8_t *	l_p;
 
 		if ( !(l_p = realloc(a_ctx->solbuf, l_raw)) )
-			return	STS$K_ERROR;
+			return	a_ctx->err = ENOMEM, STS$K_FATAL;
 
 		a_ctx->solbuf	= l_p;
 		a_ctx->solsz	= l_raw;
@@ -1750,7 +1765,8 @@ uint32_t	l_raw, l_good = 0;
 
 	a_ctx->sol	= a_ctx->solbuf;
 
-	vbk$data_salvage(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_got - VBK$K_SOLIDHDR, a_ctx->sol, l_raw, &l_good);
+	if ( STS$K_FATAL == vbk$data_salvage(vbk$get32(a_ctx->rec), a_ctx->rec + VBK$K_SOLIDHDR, a_got - VBK$K_SOLIDHDR, a_ctx->sol, l_raw, &l_good) )
+		return	a_ctx->err = ENOMEM, STS$K_FATAL;
 
 	if ( l_good < VBK$K_RECHDR )
 		return	STS$K_ERROR;
@@ -1948,7 +1964,7 @@ typedef struct vbk_bslot_t
 	uint8_t *	dec;			/* ... decompressed: a DATA body, the records of a SOLID */
 	size_t		rawsz, decsz;
 	uint32_t	declen;
-	int		decst;			/* STS$K_SUCCESS - DEC holds it			*/
+	int		decst;			/* STS$K_SUCCESS - DEC holds it; STS$K_FATAL - no memory for it */
 } VBK$BSLOT;
 
 #define	VBK$K_BATCHMAX	64			/* Records read ahead at most			*/
@@ -1974,7 +1990,8 @@ VBK$BSLOT *	l_b = (VBK$BSLOT *) a_ctx->bslot;
 
 /*
 **  One job of the pool: a slot decompressed - a SOLID whole, or as far as
-**  it goes when cut; a DATAZ into the DATA record it stands for
+**  it goes when cut; a DATAZ into the DATA record it stands for.  No memory
+**  for it, its buffer or the decoder: DECST STS$K_FATAL
 */
 static	void	s_vbk$bjob	(
 		void *		a_arg,
@@ -1984,6 +2001,7 @@ static	void	s_vbk$bjob	(
 VBK$RCTX *	l_ctx = (VBK$RCTX *) a_arg;
 VBK$BSLOT *	l_s = &((VBK$BSLOT *) l_ctx->bslot) [l_ctx->bmap [a_i]];
 uint32_t	l_raw, l_good = 0, l_need;
+int		l_status;
 
 	l_s->decst = STS$K_ERROR;
 
@@ -2008,7 +2026,10 @@ uint32_t	l_raw, l_good = 0, l_need;
 		uint8_t *	l_p;
 
 		if ( !(l_p = realloc(l_s->dec, l_need)) )
+			{
+			l_s->decst = STS$K_FATAL;
 			return;
+			}
 
 		l_s->dec   = l_p;
 		l_s->decsz = l_need;
@@ -2018,19 +2039,23 @@ uint32_t	l_raw, l_good = 0, l_need;
 		{
 		if ( l_s->r.cut )
 			{
-			vbk$data_salvage(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.got - VBK$K_SOLIDHDR, l_s->dec, l_raw, &l_good);
-
-			if ( l_good >= VBK$K_RECHDR )
+			if ( STS$K_FATAL == (l_status = vbk$data_salvage(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.got - VBK$K_SOLIDHDR, l_s->dec, l_raw, &l_good)) )
+				l_s->decst = STS$K_FATAL;
+			else if ( l_good >= VBK$K_RECHDR )
 				l_s->declen = l_good, l_s->decst = STS$K_SUCCESS;
 			}
-		else if ( STS$K_SUCCESS == vbk$data_unpack(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.len - VBK$K_SOLIDHDR, l_s->dec, l_raw) )
+		else if ( STS$K_SUCCESS == (l_status = vbk$data_unpack(vbk$get32(l_s->raw), l_s->raw + VBK$K_SOLIDHDR, l_s->r.len - VBK$K_SOLIDHDR, l_s->dec, l_raw)) )
 			l_s->declen = l_raw, l_s->decst = STS$K_SUCCESS;
+		else if ( l_status == STS$K_FATAL )
+			l_s->decst = STS$K_FATAL;
 
 		return;
 		}
 
 	/* DATAZ: fileno, codec, offset, rawlen - into fileno, 0, offset and the octets */
-	if ( STS$K_SUCCESS == vbk$data_unpack(vbk$get32(l_s->raw + 4), l_s->raw + VBK$K_DATAZHDR, l_s->r.len - VBK$K_DATAZHDR, l_s->dec + VBK$K_DATAHDR, l_raw) )
+	if ( STS$K_FATAL == (l_status = vbk$data_unpack(vbk$get32(l_s->raw + 4), l_s->raw + VBK$K_DATAZHDR, l_s->r.len - VBK$K_DATAZHDR, l_s->dec + VBK$K_DATAHDR, l_raw)) )
+		l_s->decst = STS$K_FATAL;
+	else if ( l_status == STS$K_SUCCESS )
 		{
 		memcpy(l_s->dec, l_s->raw, 4);
 		vbk$put32(l_s->dec + 4, 0);
@@ -2240,6 +2265,11 @@ int		l_status, l_resync = a_ctx->pendrs, l_dec = 0;
 			l_r	= l_s->r;
 			l_r.resync |= l_resync;
 			l_body	= l_s->raw;
+
+			/* No memory to decompress it: not a bad record - the reading stops */
+			if ( l_s->decst == STS$K_FATAL )
+				return	a_ctx->err = ENOMEM, STS$K_FATAL;
+
 			l_dec	= (l_s->decst == STS$K_SUCCESS);
 
 			if ( l_dec && (l_r.type == VBK$K_RT_DATAZ) )
@@ -2277,11 +2307,10 @@ int		l_status, l_resync = a_ctx->pendrs, l_dec = 0;
 			/* Version 3: a SOLID is opened here, whole or as far as it is there */
 			if ( (l_r.type == VBK$K_RT_SOLID) && (a_ctx->version == VBK$K_VERSION3) )
 				{
-				if ( l_r.cut )
-					l_dec = (STS$K_SUCCESS == s_vbk$solcut(a_ctx, l_r.got, &l_r.loc));
-				else if ( STS$K_FATAL == (l_status = s_vbk$solopen(a_ctx, l_r.len, &l_r.loc)) )
+				if ( STS$K_FATAL == (l_status = l_r.cut ? s_vbk$solcut(a_ctx, l_r.got, &l_r.loc) : s_vbk$solopen(a_ctx, l_r.len, &l_r.loc)) )
 					return	STS$K_FATAL;
-				else	l_dec = (l_status == STS$K_SUCCESS);
+
+				l_dec = (l_status == STS$K_SUCCESS);
 				}
 			}
 

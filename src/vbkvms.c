@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKVMS"
-#define	__IDENT__	"X01-13"
-#define	__REV__		"1.13.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -29,6 +29,12 @@
 **  CREATION DATE:  5-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		VBK$VMS_ISSS: no memory to judge the first block is STS$K_FATAL, not
+**		STS$K_WARN - an OpenVMS saveset was taken for a file that is no
+**		saveset: NOTSAVESET, or with an output a copy of it (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X01-13		 5-OCT-2026	RRL
 **		Initial version.
@@ -82,7 +88,8 @@ static	void	s_vbk$vts	(uint64_t a_vtime, struct timespec *a_ts);
 **
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- it is one;
-**	STS$K_WARN	- it is not.
+**	STS$K_WARN	- it is not;
+**	STS$K_FATAL	- no memory to tell.
 **--
 */
 int	vbk$vms_isss	(
@@ -108,6 +115,7 @@ struct stat	l_st;
 
 		free(l_blk);
 		}
+	else	l_status = STS$K_FATAL;
 
 	close(l_fd);
 

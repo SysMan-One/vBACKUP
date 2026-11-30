@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPHY"
-#define	__IDENT__	"X.01-26ECO03"
-#define	__REV__		"1.26.3"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -41,6 +41,12 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		The restore /PHYSICAL: a DATAZ record the decoder had no memory for
+**		(VBK$DATA_GET STS$K_FATAL) is NOMEM and the restore stops, as for
+**		VBK$RD_NEXT; before, the record was passed by - FILDAMAGED (TheWorks
+**		todo of 29-NOV-2026).
 **
 **	X.01-26ECO03	29-NOV-2026	RRL
 **		The restore /PHYSICAL: no memory to read the records on (VBK$RD_NEXT
@@ -630,8 +636,17 @@ int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_
 			}
 		else if ( ((l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ)) && l_fileno )
 			{
-			if ( STS$K_SUCCESS != vbk$data_get(l_type, l_body, l_len, l_zbuf, &l_dfno, &l_off, &l_data, &l_n) )
+			int	l_dget;
+
+			if ( STS$K_SUCCESS != (l_dget = vbk$data_get(l_type, l_body, l_len, l_zbuf, &l_dfno, &l_off, &l_data, &l_n)) )
 				{
+				/* No memory to decompress it: as no memory to read on - NOMEM below, the restore stops */
+				if ( l_dget == STS$K_FATAL )
+					{
+					l_rdst	= STS$K_FATAL;
+					break;
+					}
+
 				l_damaged = 1;
 				continue;
 				}

@@ -4064,6 +4064,22 @@ while it lists, extracts or tests it - status 2, never "not extracted",
 catalog read there), for the header or the file in hand, and for every
 call after it.
 
+Short to decompress a record (the decoder of LZMA, `/LEVEL=6` to `9`,
+takes memory of its own for every compressed record and every SOLID
+record) is the same: NOMEM, and the reader stops; never BADREC, FILDAMAGED,
+FILLOST, UNNAMED or COMPARERR (before X.01-26 the record was taken for a
+damaged one: those were said, the files of a SOLID record named lost).
+The file a restore is writing when it runs short, here or while it reads
+on, is left as it is and not named FILDAMAGED. vbkx says "cannot be read
+on for want of memory", not "a data record that makes no sense"; the WCX
+plugin E_NO_MEMORY, not E_BAD_DATA. No memory to judge whether a single
+input is a saveset of OpenVMS BACKUP (its first block) is NOMEM too, status
+2, before anything is done (for an OpenVMS saveset it was NOTSAVESET
+before X.01-26, or, with an output given, the saveset file copied there
+as a file); vbkx says "cannot be read for want of memory", not "is
+not a saveset", and stops with status 2 when it runs short while it reads
+one.
+
 **User Action:** Free memory, or raise the limits of the process, and repeat
 the operation.
 

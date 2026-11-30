@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKCMP"
-#define	__IDENT__	"X.01-26ECO03"
-#define	__REV__		"1.26.3"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -27,6 +27,14 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL),
+**		or with no memory for the buffer of the decompression, ends the
+**		comparison with NOMEM, as for VBK$RD_NEXT; before, the file was
+**		FILDAMAGED and counted a difference, or NOMEM was said and the
+**		comparison went on.  /LOG: a file cut short for want of memory is not
+**		said COMPARED (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO03	29-NOV-2026	RRL
 **		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
@@ -179,7 +187,8 @@ static	void	s_vbk$done	(
 	a_cmp->fileno	= 0;
 	a_cmp->nfiles++;
 
-	if ( a_cmp->opts->log && !a_cmp->differs )
+	/* Cut short for want of memory: not compared */
+	if ( a_cmp->opts->log && !a_cmp->differs && !a_cmp->nomem )
 		$VBKMSG(VBACKUP$_COMPARED, a_cmp->path);
 }
 
@@ -288,7 +297,8 @@ ssize_t		l_n;
 
 
 /*
-**  A DATA or DATAZ record: the same octets are read from the disk
+**  A DATA or DATAZ record: the same octets are read from the disk.  No
+**  memory to decompress it: NOMEM set, the comparison stops
 */
 static	void	s_vbk$data	(
 		VBK$CMP *	a_cmp,
@@ -302,18 +312,26 @@ uint32_t	l_n, l_fileno;
 uint64_t	l_off;
 ssize_t		l_rc;
 char		l_what [96];
+int		l_status;
 
 	if ( !a_cmp->fileno || (a_cmp->fd < 0) || a_cmp->differs )
 		return;
 
+	/* No memory for the buffer: NOMEM is said at the end, by the caller */
 	if ( (a_type == VBK$K_RT_DATAZ) && !a_cmp->zbuf && !(a_cmp->zbuf = malloc(VBK$K_MAXDATA)) )
 		{
-		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		a_cmp->nomem	= 1;
 		return;
 		}
 
-	/* A record that does not decompress: the saveset is damaged there, the file cannot be told the same */
-	if ( STS$K_SUCCESS != vbk$data_get(a_type, a_body, a_len, a_cmp->zbuf, &l_fileno, &l_off, &l_data, &l_n) )
+	/* A record that does not decompress: the saveset is damaged there, the file cannot be told the same; no memory to decompress it - it says nothing of either */
+	if ( STS$K_FATAL == (l_status = vbk$data_get(a_type, a_body, a_len, a_cmp->zbuf, &l_fileno, &l_off, &l_data, &l_n)) )
+		{
+		a_cmp->nomem	= 1;
+		return;
+		}
+
+	if ( l_status != STS$K_SUCCESS )
 		{
 		$VBKMSG(VBACKUP$_FILDAMAGED, a_cmp->path);
 		a_cmp->differs	= 1;
@@ -581,7 +599,13 @@ int		l_status, l_scat = 0, l_shole = 0, l_rdst = STS$K_SUCCESS;
 				break;
 			}
 		else if ( (l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ) )
+			{
 			s_vbk$data(l_cmp, l_type, l_body, l_len);
+
+			/* No memory to decompress it: no memory to go on */
+			if ( l_cmp->nomem )
+				break;
+			}
 		else if ( l_type == VBK$K_RT_FEND )
 			s_vbk$fend(l_cmp, l_body, l_len);
 		else if ( (l_type == VBK$K_RT_CATALOG) && l_cmp->rctx.isstream )
@@ -596,12 +620,12 @@ int		l_status, l_scat = 0, l_shole = 0, l_rdst = STS$K_SUCCESS;
 			break;
 		}
 
-	s_vbk$done(l_cmp);
-	l_cmp->lossy |= (l_cmp->rctx.nlost != 0);
-
-	/* No memory to read on: the files of the catalog not reached are not missing - not named so */
+	/* No memory to read on: the files of the catalog not reached are not missing - not named so; nor the one in hand compared */
 	if ( l_rdst == STS$K_FATAL )
 		l_cmp->nomem	= 1;
+
+	s_vbk$done(l_cmp);
+	l_cmp->lossy |= (l_cmp->rctx.nlost != 0);
 
 	if ( !l_cmp->nomem )
 		s_vbk$catpass(l_cmp, a_saveset);

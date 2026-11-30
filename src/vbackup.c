@@ -42,6 +42,16 @@
 **  MODIFICATION HISTORY:
 **
 **	X.01-26		29-NOV-2026	RRL
+**		A saveset of OpenVMS BACKUP whose first block there is no memory to
+**		judge (VBK$VMS_ISSS STS$K_FATAL) is NOMEM, status 2; before, it was
+**		taken for a file that is no saveset - NOTSAVESET, or with an output
+**		a copy of the saveset file (VBKVMS).  In the modules (X.01-26 not yet
+**		released): a DATAZ or a SOLID record the LZMA decoder had no memory for
+**		is no memory - NOMEM and the reader stops - not a bad record (VBKLZ4,
+**		VBKRD; the restore, /EXTRACT, /PHYSICAL, /COMPARE, VBKRST, VBKPHY,
+**		VBKCMP; vbkx, the WCX plugin); vbkx says so for an OpenVMS saveset too
+**		(VBKX) (TheWorks todos of 29-NOV-2026).
+**
 **		/CONFIRM is refused at the start (QUALUSE) when there is no terminal
 **		to ask at (VBK$TTY_CHECK): every answer was QUIT, and a save closed
 **		a short saveset with success.  In the modules (X.01-26 not yet
@@ -1306,8 +1316,18 @@ size_t		l_cmdlen = 0;
 	*/
 	l_status = STS$K_SUCCESS;
 
-	/* A saveset of OpenVMS BACKUP: known by its first block, read by VBKVMS.C */
-	l_vms = (l_opts.ninput == 1) && !s_vbk$haswild(l_opts.input [0]) && (1 & vbk$vms_isss(l_opts.input [0]));
+	/* A saveset of OpenVMS BACKUP: known by its first block, read by VBKVMS.C; no memory to tell - said, not taken for a file */
+	l_vms = ((l_opts.ninput == 1) && !s_vbk$haswild(l_opts.input [0])) ? vbk$vms_isss(l_opts.input [0]) : STS$K_WARN;
+
+	if ( l_vms == STS$K_FATAL )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		__cli$cleanup(l_clictx);
+
+		return	VBACKUP$K_EXIT_ERROR;
+		}
+
+	l_vms	= (l_vms == STS$K_SUCCESS);
 
 	for ( unsigned i = 0; (i < l_opts.ninput) && (l_status == STS$K_SUCCESS); i++ )
 		l_status = l_vms ? STS$K_SUCCESS : s_vbk$haswild(l_opts.input [i]) ? STS$K_WARN : vbk$rd_probe(l_opts.input [i]);

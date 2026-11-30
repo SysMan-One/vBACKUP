@@ -24,7 +24,11 @@
 #			and t, of a file and of a pipe, x by a name and p of a
 #			file, l and x of a saveset without its TRAILER; the WCX plugin
 #			(test/wcx_harness) l, t and x, with and without the
-#			catalog.
+#			catalog.  A saveset compressed by LZMA (/LEVEL=7), its
+#			small files in SOLID records and with /NOSOLID, and
+#			/PHYSICAL so: its decoder short of memory.  A saveset of
+#			OpenVMS BACKUP (test/vms/VBKS1.BCK): /LIST and a restore,
+#			vbkx l, x, t and p.
 #
 #	DESCRIPTION:	For every N at which a failure was injected:
 #			- completion code 0: the saveset is complete (no
@@ -82,6 +86,12 @@
 #
 #	MODIFICATION HISTORY:
 #
+#		29-NOV-2026	RRL	X-05 : LZMA savesets (/LEVEL=7, SOLID and /NOSOLID, and
+#						/PHYSICAL), every reader; an OpenVMS saveset, by
+#						VBACKUP and vbkx (TheWorks todos of 29-NOV-2026: the
+#						LZMA decoder short of memory was a bad record; the
+#						OpenVMS reader not swept).
+#
 #		29-NOV-2026	RRL	X-04 : /EXTRACT, the restore /PHYSICAL, vbkx (PROBE_VBKX)
 #						and the WCX plugin (PROBE_WCX) swept too (TheWorks
 #						todo of 29-NOV-2026: no memory while they read an
@@ -114,6 +124,9 @@ export TZ
 
 TAPNAME=NOMEM
 . "$(dirname "$0")/tap.sh"
+
+# A saveset of OpenVMS BACKUP to read (test/vms), by its full name: the script goes to SCRATCH
+VMSBCK="$(cd "$(dirname "$0")" && pwd)/vms/VBKS1.BCK"
 
 # AddressSanitizer: the shim comes first, in front of its allocator
 ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}verify_asan_link_order=0"
@@ -283,7 +296,9 @@ read_run () {
 		compare) l_args="/COMPARE" ;;
 		rebuild) l_args="/RECORD /JOURNAL=$S/r.jnl" ;;
 		extract) l_args="xout /EXTRACT=$l_tree/d/$l_xname" ;;
-		physical) l_args="pout.img /PHYSICAL" l_rd=ph.bck ;;
+		physical) l_args="pout.img /PHYSICAL" l_rd=${PH_BCK:-ph.bck} ;;
+		vmslist) l_args="/LIST /FULL" l_rd=vms.bck ;;
+		vmsrestore) l_args="rout" l_rd=vms.bck ;;
 	esac
 
 	if [ $l_in = pipe ]; then
@@ -300,11 +315,14 @@ read_whole () {
 		compare) grep -q "CMPSUMM, Files: $l_nfiles, Differences: 0" rp.log ;;
 		rebuild) grep -q "$1" rp.log && [ -s r.jnl ] ;;
 		extract) cmp -s $l_tree/d/$l_xname xout ;;
-		physical) cmp -s phys.img pout.img ;;
+		physical) cmp -s ${PH_IMG:-phys.img} pout.img ;;
+		# StarLet before 1.9.2: its CLI said "Insufficient memory" and parsed on (CLI_RTNS) - not of VBACKUP
+		vmslist) grep -v -- '%CLI_RTNS-' rp.log | cmp -s rg.log - ;;
+		vmsrestore) diff -r --no-dereference rgout rout > /dev/null ;;
 	esac
 }
 
-MISLEAD='-(OPENIN|NOTSAVESET|NOTRAILER|NOCATALOG|BLKLOST|FILLOST|NOTINSTREAM|UNNAMED|CATCOUNT|COMPARERR|BADTAG|WRONGKEY|RECORDED|NOTFOUND|FILDAMAGED|CATPLACE),'
+MISLEAD='-(OPENIN|NOTSAVESET|NOTRAILER|NOCATALOG|BLKLOST|FILLOST|NOTINSTREAM|UNNAMED|CATCOUNT|COMPARERR|BADTAG|WRONGKEY|RECORDED|NOTFOUND|FILDAMAGED|CATPLACE|BADREC),'
 
 probe_read () {
 	l_name=$1 l_mode=$2 l_op=$3 l_in=$4
@@ -317,6 +335,10 @@ probe_read () {
 		rebuild) l_good=$(grep -o 'RECORDED, Files: [0-9]*,' rp.log) ;;
 		*)	l_good=x ;;
 	esac
+	# An OpenVMS saveset: what the run without a failure gave is what a run that completes must give
+	cp rp.log rg.log
+	rm -rf rgout
+	[ -d rout ] && cp -a rout rgout
 	check '[ $l_rc = 0 ] && [ -n "$l_good" ] && read_whole "$l_good"' "$l_name: the run without a failure: status $l_rc, $(grep -- '-[EFW]-' rp.log | head -2)"
 
 	l_max=$(( $(cat cnt 2>/dev/null || echo 0) + 20 ))
@@ -385,8 +407,8 @@ vbkx_run () {
 
 	case $l_op in
 		x)	set -- "$@" -C xo ;;
-		xn)	set -- "$@" -C xo $l_tree/d/$l_xname ;;
-		p)	set -- "$@" $l_tree/d/$l_xname ;;
+		xn)	set -- "$@" -C xo ${VX_NAME:-$l_tree/d/$l_xname} ;;
+		p)	set -- "$@" ${VX_NAME:-$l_tree/d/$l_xname} ;;
 	esac
 
 	if [ $l_in = pipe ]; then
@@ -629,5 +651,76 @@ if [ -n "$VX" ]; then
 fi
 [ -n "$WH" ] && [ -n "$WP" ] && probe_wcx "wcx encrypted l" once l
 unset VBACKUP_KEY_FILE VBACKUP_KDFITER
+
+#
+#	LZMA (/LEVEL=7): its decoder takes memory of its own for every record
+#	(lib/vbklzm.c) - the small files in a SOLID record (or, /NOSOLID, in
+#	DATAZ records of their own), the big one in DATAZ records: every
+#	reader, a restore and /COMPARE of a file in batch mode too
+#
+mklzma () {
+	l_tree=zsrc l_nfiles=7 l_xname=big
+	rm -rf zsrc
+	mkdir -p zsrc/d
+	for i in 1 2 3 4; do seq 1 $((i * 700)) > zsrc/d/f$i; done
+	seq 1 60000 > zsrc/d/big
+	$VB zsrc rd.bck /REPLACE /DATA_FORMAT=COMPRESSED /LEVEL=7 "$@" > mk.log 2>&1 || bail "the LZMA saveset is not made: $(cat mk.log)"
+}
+
+for Z in solid nosolid; do
+	if [ $Z = solid ]; then mklzma; else mklzma /NOSOLID; fi
+	for O in list restore compare rebuild extract; do
+		for I in file pipe; do
+			probe_read "read lzma-$Z $O $I" once $O $I
+		done
+	done
+	probe_read "read lzma-$Z restore file" from restore file
+	# A small file: of the SOLID record
+	l_xname=f3
+	probe_read "read lzma-$Z extract f3 file" once extract file
+	if [ -n "$VX" ]; then
+		for O in l x t xn p; do
+			probe_vbkx "vbkx lzma-$Z $O file" once $O file
+		done
+		l_xname=big
+		probe_vbkx "vbkx lzma-$Z p big file" once p file
+		probe_vbkx "vbkx lzma-$Z x pipe" once x pipe
+	fi
+	if [ -n "$WH" ] && [ -n "$WP" ]; then
+		for O in l t x; do
+			probe_wcx "wcx lzma-$Z $O" once $O
+		done
+	fi
+done
+
+# /PHYSICAL by LZMA: an image of text, a run of zeros, text
+{ seq 1 50000; head -c 1048576 /dev/zero; seq 1 40000; } > physz.img
+$VB physz.img phz.bck /PHYSICAL /DATA_FORMAT=COMPRESSED /LEVEL=7 > mk.log 2>&1 || bail "the LZMA physical saveset is not made: $(cat mk.log)"
+PH_IMG=physz.img PH_BCK=phz.bck
+for I in file pipe; do
+	probe_read "read lzma physical $I" once physical $I
+done
+unset PH_IMG PH_BCK
+
+#
+#	A saveset of OpenVMS BACKUP (test/vms): known by its first block - no
+#	memory to judge it must not make it "not a saveset" (nor, with an
+#	output, a file to copy); read by VBACKUP and by vbkx
+#
+if [ -f "$VMSBCK" ]; then
+	cp "$VMSBCK" vms.bck
+	for M in once from; do
+		probe_read "read vms list" $M vmslist file
+		probe_read "read vms restore" $M vmsrestore file
+		if [ -n "$VX" ]; then
+			VX_NAME=LAISHEV/VBKS/LONG.TXT
+			for O in l x t p; do
+				probe_vbkx "vbkx vms $O" $M $O file vms.bck
+			done
+			unset VX_NAME
+		fi
+	done
+else	echo "%VBACKUP-I-NOMEM, the OpenVMS saveset not swept: no $VMSBCK"
+fi
 
 tap_end

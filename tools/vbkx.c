@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X.01-26ECO05"
-#define	__REV__		"1.26.5"
+#define	__IDENT__	"X.01-26ECO06"
+#define	__REV__		"1.26.6"
 
 /*
 **++
@@ -87,6 +87,16 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO06	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL)
+**		is no memory - "want of memory", status 2 - not "a data record that
+**		makes no sense" and the file incomplete.  An OpenVMS saveset: no memory
+**		to judge its first block (S_VBKX$ISVMS, was "not a saveset"), to open it
+**		(was "is not a saveset") or for the table of the directories is said
+**		so and the reading stops, status 2; S_VBKX$VEND closes a file in hand
+**		as it is then (no path reaches it with one yet: only a directory
+**		takes memory) (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO05	29-NOV-2026	RRL
 **		No memory while the saveset is read - VBK$RD_NEXT STS$K_FATAL, or the
@@ -1500,7 +1510,7 @@ static	const uint8_t	l_zero [65536];
 
 /*
 **  A DATA or DATAZ record of the file being put back; a DATAZ that does
-**  not decompress leaves it incomplete
+**  not decompress leaves it incomplete; no memory to decompress it - S_NOMEM
 */
 static	void	s_vbkx$data	(
 		VBKX$OUT *	a_out,
@@ -1513,11 +1523,20 @@ static	uint8_t	s_zbuf [VBK$K_MAXDATA];
 const uint8_t *	l_data;
 uint64_t	l_off;
 uint32_t	l_n, l_fileno;
+int		l_status;
 
 	if ( !a_out->active )
 		return;
 
-	if ( STS$K_SUCCESS != vbk$data_get(a_type, a_body, a_len, s_zbuf, &l_fileno, &l_off, &l_data, &l_n) )
+	/* No memory to decompress it: not a bad record - said, and the reading stops */
+	if ( STS$K_FATAL == (l_status = vbk$data_get(a_type, a_body, a_len, s_zbuf, &l_fileno, &l_off, &l_data, &l_n)) )
+		{
+		s_vbkx$nomem();
+
+		return;
+		}
+
+	if ( l_status != STS$K_SUCCESS )
 		{
 		s_vbkx$msg("File: %s - a data record that makes no sense", a_out->name);
 		a_out->damaged	= 1;
@@ -2359,7 +2378,8 @@ typedef struct vbkx_vout_t
 } VBKX$VOUT;
 
 /*
-**  Is the saveset one of OpenVMS BACKUP: its first block judged
+**  Is the saveset one of OpenVMS BACKUP: its first block judged.  1 - it
+**  is, 0 - it is not, -1 - no memory to tell
 */
 static	int	s_vbkx$isvms	(
 	const	char *		a_spec
@@ -2384,6 +2404,7 @@ struct stat	l_st;
 		l_is	= (l_got >= VBK$K_VMSHDR) && (1 & vbk$vms_probe(l_blk, VBK$K_VMSHDR));
 		free(l_blk);
 		}
+	else	l_is	= -1;			/* Not "not one": that cannot be told */
 
 	vbk$os_close(l_fd);
 
@@ -2574,6 +2595,20 @@ static	void	s_vbkx$vend	(
 		VBKX$VOUT *	a_o
 			)
 {
+	/* No memory to read on: closed as it is - not damaged, and not said so (NOMEM was) */
+	if ( s_nomem )
+		{
+		if ( a_o->fd >= 0 )
+#ifdef	_WIN32
+			_close(a_o->fd);
+#else
+			close(a_o->fd);
+#endif
+		a_o->fd	= -1;
+
+		return;
+		}
+
 	if ( (a_o->fd >= 0) || a_o->tostd )
 		vbk$vms_cnvend(&a_o->cnv);
 
@@ -2615,6 +2650,9 @@ int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 		{
 		vbk$os_close(l_fd);
 
+		if ( l_status == STS$K_FATAL )
+			return	s_vbkx$msg("File: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM)), 2;
+
 		return	s_vbkx$msg("File: %s - is not a saveset", s_name), 2;
 		}
 
@@ -2634,7 +2672,8 @@ int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 	l_o.fd		= -1;
 	l_o.tostd	= (a_op == 'p');
 
-	while ( 1 & vbk$vms_next(&l_vms, &l_rec) )
+	/* No memory to go on (the table of the directories): said, the reading stops */
+	while ( !s_nomem && (1 & vbk$vms_next(&l_vms, &l_rec)) )
 		{
 		if ( l_rec.rtype == VBK$K_VMSRT_FILE )
 			{
@@ -2722,6 +2761,10 @@ int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 		s_vbkx$dirs();
 		s_vbkx$os_outclose();
 		}
+
+	/* No memory to read on: said, and nothing more - the names not reached are not named */
+	if ( s_nomem )
+		return	2;
 
 	if ( (a_op == 'p') && !l_found )
 		return	s_vbkx$msg("Saveset: %s - no such file in it", s_name), 2;
@@ -2839,8 +2882,16 @@ const char *	l_keyfile = NULL;
 		return	s_vbkx$usage();
 		}
 
-	/* A saveset of OpenVMS BACKUP: read by VBKVMS.C */
-	if ( s_vbkx$isvms(s_spec) )
+	/* A saveset of OpenVMS BACKUP: read by VBKVMS.C; no memory to tell - said, not taken for "not one" */
+	if ( 0 > (l_rc = s_vbkx$isvms(s_spec)) )
+		{
+		s_vbkx$msg("File: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
+		free(l_names);
+
+		return	2;
+		}
+
+	if ( l_rc )
 		{
 		l_rc	= s_vbkx$vms(l_op, l_names, l_nnames);
 		free(l_names);

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRST"
-#define	__IDENT__	"X.01-26ECO04"
-#define	__REV__		"1.26.4"
+#define	__IDENT__	"X.01-26ECO05"
+#define	__REV__		"1.26.5"
 
 /*
 **++
@@ -32,6 +32,16 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		A DATAZ record the decoder had no memory for (VBK$DATA_GET STS$K_FATAL)
+**		is NOMEM and the restore or /EXTRACT stops, as for VBK$RD_NEXT; before,
+**		BADREC and the file damaged, /EXTRACT FILDAMAGED.  The restore stops too
+**		when it has no memory for the buffer of the decompression (S_VBK$DATA:
+**		NOMEM was said and the record passed by, the file restored short of it
+**		and not named damaged).  The file in hand when the restore stops for
+**		want of memory (here or VBK$RD_NEXT STS$K_FATAL) is closed as it is,
+**		not named FILDAMAGED (S_VBK$CLOSE -1) (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO04	29-NOV-2026	RRL
 **		/EXTRACT: no memory to read the records on (VBK$RD_NEXT STS$K_FATAL),
@@ -344,7 +354,9 @@ VBK$ATTR	l_attr;
 
 
 /*
-**  The current file is done with: closed, its attributes put back
+**  The current file is done with: closed, its attributes put back.
+**  <a_complete> 1 - whole, 0 - cut short (FILDAMAGED), -1 - cut short for
+**  want of memory (NOMEM said): closed as it is, nothing more said or done
 */
 static	void	s_vbk$close	(
 		VBK$REST *	a_rst,
@@ -355,6 +367,16 @@ static	void	s_vbk$close	(
 		return;
 
 	a_rst->active	= 0;
+
+	if ( a_complete < 0 )
+		{
+		if ( (a_rst->fd >= 0) && close(a_rst->fd) )
+			$VBKMSG(VBACKUP$_WRITERR, a_rst->path, errno, strerror(errno));
+
+		a_rst->fd	= -1;
+
+		return;
+		}
 
 	if ( !a_complete )
 		$VBKMSG(VBACKUP$_FILDAMAGED, a_rst->path);
@@ -678,7 +700,8 @@ ssize_t	l_rc;
 
 /*
 **  A DATA or DATAZ record of the current file; a DATAZ that does not
-**  decompress leaves the file incomplete
+**  decompress leaves the file incomplete.  STS$K_FATAL - no memory to
+**  decompress it (NOMEM said): the restore stops
 */
 static	int	s_vbk$data	(
 		VBK$REST *	a_rst,
@@ -690,15 +713,20 @@ static	int	s_vbk$data	(
 const uint8_t *	l_data;
 uint32_t	l_fileno, l_n;
 uint64_t	l_off;
+int		l_status;
 
 	if ( !a_rst->active )
 		return	STS$K_SUCCESS;
 
 	if ( (a_type == VBK$K_RT_DATAZ) && !a_rst->zbuf && !(a_rst->zbuf = malloc(VBK$K_MAXDATA)) )
-		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
 
-	if ( STS$K_SUCCESS != vbk$data_get(a_type, a_body, a_len, a_rst->zbuf, &l_fileno, &l_off, &l_data, &l_n) )
+	if ( STS$K_SUCCESS != (l_status = vbk$data_get(a_type, a_body, a_len, a_rst->zbuf, &l_fileno, &l_off, &l_data, &l_n)) )
 		{
+		/* No memory to decompress it: the record is not bad, the file is not damaged - the restore stops */
+		if ( l_status == STS$K_FATAL )
+			return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+
 		a_rst->damaged	= 1;
 
 		return	$VBKMSG(VBACKUP$_BADREC, a_rst->rctx ? a_rst->rctx->payblk : 0, a_rst->rctx ? a_rst->rctx->payvol : 0);
@@ -1482,7 +1510,7 @@ const uint8_t *	l_body;
 uint64_t	l_nf = 0, l_nb = 0;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_status, l_quit = 0, l_lossy = 0, l_end = 0, l_scat = 0, l_shole = 0, l_rdst = STS$K_SUCCESS;
+int		l_status, l_quit = 0, l_nomem = 0, l_lossy = 0, l_end = 0, l_scat = 0, l_shole = 0, l_rdst = STS$K_SUCCESS;
 uint64_t	l_scount = 0, l_nent;
 char **		l_bases = NULL;
 unsigned	l_nbases = 0;
@@ -1574,7 +1602,13 @@ unsigned	l_nbases = 0;
 				}
 			}
 		else if ( (l_type == VBK$K_RT_DATA) || (l_type == VBK$K_RT_DATAZ) )
-			s_vbk$data(l_rst, l_type, l_body, l_len);
+			{
+			if ( STS$K_FATAL == s_vbk$data(l_rst, l_type, l_body, l_len) )
+				{
+				l_quit	= l_nomem = 1;
+				break;
+				}
+			}
 		else if ( l_type == VBK$K_RT_FEND )
 			s_vbk$fend(l_rst, l_body, l_len);
 		else if ( (l_type == VBK$K_RT_CATALOG) && l_rctx.isstream )
@@ -1595,8 +1629,9 @@ unsigned	l_nbases = 0;
 			}
 		}
 
+	/* No memory to go on: the file in hand closed as it is - not named damaged (NOMEM says why) */
 	if ( l_rst->active )
-		s_vbk$close(l_rst, 0);
+		s_vbk$close(l_rst, (l_nomem || (l_rdst == STS$K_FATAL)) ? -1 : 0);
 
 	/* No memory to read on: the restore stops - what was not reached is not lost, and not named so */
 	if ( l_rdst == STS$K_FATAL )
@@ -2054,8 +2089,16 @@ VBK$XEV		l_xev = {.spec = l_spec};
 				break;
 				}
 
-			/* A record that does not decompress: the file is incomplete, the checksum must not agree */
-			if ( STS$K_SUCCESS != vbk$data_get(l_type, l_body, l_len, l_zbuf, &l_dfno, &l_off, &l_data, &l_n) )
+			/* A record that does not decompress: the file is incomplete, the checksum must not agree; no memory to decompress it - the extraction stops */
+			if ( STS$K_FATAL == (l_ok = vbk$data_get(l_type, l_body, l_len, l_zbuf, &l_dfno, &l_off, &l_data, &l_n)) )
+				{
+				$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+				l_said	= l_nomem = 1;
+				l_status = STS$K_ERROR;
+				break;
+				}
+
+			if ( l_ok != STS$K_SUCCESS )
 				{
 				$VBKMSG(VBACKUP$_FILDAMAGED, a_opts->extract);
 				l_said	= 1;
