@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -87,6 +87,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A saveset read from the standard input ("-") is named "(standard
+**		input)" in its messages and prompts, as VBACKUP names it
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		The entries of the catalog - at its place, or of a pipe as they come -
@@ -211,6 +216,7 @@ typedef struct vbkx_dir_t			/* A directory whose mode and times wait	*/
 } VBKX$DIR;
 
 static	const char *	s_spec;			/* The saveset				*/
+static	const char *	s_name;			/* ... as messages name it: "-" is the standard input */
 static	const char *	s_outdir = ".";
 static	int		s_force, s_root, s_bad, s_bare, s_junk;
 
@@ -1709,7 +1715,7 @@ int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
 	/* The whole stream read, and no CATALOG or END at its end: what follows is not there - never "all done" */
 	if ( !a_one && !l_ended )
 		{
-		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete, or its last volumes are missing", s_spec);
+		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete, or its last volumes are missing", s_name);
 		s_bad	= 1;
 		s_gap	= 1;
 		}
@@ -1723,7 +1729,7 @@ int		l_files = 0, l_ended = 0, l_pass = 0, l_scat = 0;
 		if ( !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
 			{
 			s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
-				s_spec, (unsigned long long) l_ncat, (unsigned long long) l_nent);
+				s_name, (unsigned long long) l_ncat, (unsigned long long) l_nent);
 			s_bad	= 1;
 			}
 		}
@@ -1826,7 +1832,7 @@ int		l_status;
 	if ( !*a_hole && !(1 & vbk$rd_catcount(a_rctx, l_ncat, &l_nent)) )
 		{
 		s_vbkx$msg("Saveset: %s - its catalog holds %llu entries, its trailer counts %llu: the catalog is damaged or incomplete",
-			s_spec, (unsigned long long) l_ncat, (unsigned long long) l_nent);
+			s_name, (unsigned long long) l_ncat, (unsigned long long) l_nent);
 		s_bad	= 1;
 		*a_hole	= 1;
 		}
@@ -1940,7 +1946,7 @@ int		l_hole;
 	if ( !a_rctx->isstream )
 		{
 		s_vbkx$freecat(l_ents, l_n);
-		s_vbkx$msg("Saveset: %s - %s: the whole saveset is read", s_spec, a_rctx->trailer ? "the catalog is damaged" : "no catalog");
+		s_vbkx$msg("Saveset: %s - %s: the whole saveset is read", s_name, a_rctx->trailer ? "the catalog is damaged" : "no catalog");
 		vbk$rd_rewind(a_rctx);
 		}
 
@@ -1958,7 +1964,7 @@ int		l_hole;
 		return	0;
 
 	if ( a_rctx->isstream && !a_rctx->trailer && !a_rctx->trlraw )
-		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete", s_spec);
+		s_vbkx$msg("Saveset: %s - ends before its catalog: the save did not complete", s_name);
 
 	return	1;
 }
@@ -1990,7 +1996,7 @@ int		l_hole, l_lossy = s_gap || (a_rctx->nlost != 0);
 			}
 
 	if ( !l_ents || l_hole )
-		s_vbkx$msg("Saveset: %s - %s: files missing from the output cannot all be named", s_spec,
+		s_vbkx$msg("Saveset: %s - %s: files missing from the output cannot all be named", s_name,
 			a_rctx->trailer ? "the catalog is damaged" : "there is no catalog");
 
 	s_vbkx$freecat(l_ents, l_n);
@@ -2025,14 +2031,14 @@ int		l_hole, l_found = 0;
 		if ( a_rctx->isstream )
 			{
 			s_vbkx$msg("Saveset: %s - a pipe has its catalog at its end: names cannot be looked up; give no names to extract it all,"
-				" or keep the stream in a file", s_spec);
+				" or keep the stream in a file", s_name);
 
 			return	2;
 			}
 
 		if ( !(l_ents = s_vbkx$catalog(a_rctx, &l_n, &l_hole)) )
 			{
-			s_vbkx$msg("Saveset: %s - %s: names cannot be looked up; give no names to extract it all", s_spec,
+			s_vbkx$msg("Saveset: %s - %s: names cannot be looked up; give no names to extract it all", s_name,
 				a_rctx->trailer ? "the catalog cannot be read" : "there is no catalog");
 
 			return	2;
@@ -2098,8 +2104,8 @@ int		l_hole, l_found = 0;
 		if ( !l_found )
 			{
 			if ( l_hole )
-				s_vbkx$msg("Saveset: %s - not in its catalog, which is damaged or incomplete: give no names to extract it all", s_spec);
-			else	s_vbkx$msg("Saveset: %s - no such file in it", s_spec);
+				s_vbkx$msg("Saveset: %s - not in its catalog, which is damaged or incomplete: give no names to extract it all", s_name);
+			else	s_vbkx$msg("Saveset: %s - no such file in it", s_name);
 
 			return	2;
 			}
@@ -2495,17 +2501,17 @@ char		l_prev [VBK$K_VMSNAME] = "";
 int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 
 	if ( 0 > (l_fd = vbk$os_open(s_spec)) )
-		return	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_spec, errno, strerror(errno)), 2;
+		return	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_name, errno, strerror(errno)), 2;
 
 	if ( !(1 & (l_status = vbk$vms_open(&l_vms, l_fd, s_vbkx$event, NULL))) )
 		{
 		vbk$os_close(l_fd);
 
-		return	s_vbkx$msg("File: %s - is not a saveset", s_spec), 2;
+		return	s_vbkx$msg("File: %s - is not a saveset", s_name), 2;
 		}
 
 	if ( l_vms.nocrc && (a_op == 't') )
-		s_vbkx$msg("Saveset: %s - written /NOCRC: its blocks carry no CRC, damage in them cannot be seen", s_spec);
+		s_vbkx$msg("Saveset: %s - written /NOCRC: its blocks carry no CRC, damage in them cannot be seen", s_name);
 
 	if ( (a_op == 'x') && s_vbkx$os_outdir(s_outdir) )
 		{
@@ -2610,16 +2616,16 @@ int		l_fd, l_in = 0, l_found = 0, l_files = 0, l_status;
 		}
 
 	if ( (a_op == 'p') && !l_found )
-		return	s_vbkx$msg("Saveset: %s - no such file in it", s_spec), 2;
+		return	s_vbkx$msg("Saveset: %s - no such file in it", s_name), 2;
 
 	if ( (a_op == 'x') && a_nnames && !l_files )
-		return	s_vbkx$msg("Saveset: %s - no such file in it", s_spec), 2;
+		return	s_vbkx$msg("Saveset: %s - no such file in it", s_name), 2;
 
 	if ( (a_op == 'p') && fflush(stdout) )
 		return	2;
 
 	if ( (a_op == 't') && !s_bad )
-		printf("%s: an OpenVMS BACKUP saveset, all files read, %s\n", s_spec, l_vms.nocrc ? "no CRC to check (/NOCRC)" : "all block CRCs match");
+		printf("%s: an OpenVMS BACKUP saveset, all files read, %s\n", s_name, l_vms.nocrc ? "no CRC to check (/NOCRC)" : "all block CRCs match");
 
 	return	s_bad ? 1 : 0;
 }
@@ -2687,6 +2693,7 @@ const char *	l_keyfile = NULL;
 
 	l_op	= argv [1] [0];
 	s_spec	= argv [2];
+	s_name	= strcmp(s_spec, "-") ? s_spec : "(standard input)";
 #ifdef	_WIN32
 	s_root	= 0;
 #else
@@ -2733,8 +2740,8 @@ const char *	l_keyfile = NULL;
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, s_spec, s_vbkx$event, NULL))) )
 		{
 		if ( l_status == STS$K_WARN )
-			s_vbkx$msg("File: %s - is not a saveset", s_spec);
-		else	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_spec, l_rctx.err ? l_rctx.err : errno, strerror(l_rctx.err ? l_rctx.err : errno));
+			s_vbkx$msg("File: %s - is not a saveset", s_name);
+		else	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_name, l_rctx.err ? l_rctx.err : errno, strerror(l_rctx.err ? l_rctx.err : errno));
 
 		free(l_names);
 
@@ -2748,13 +2755,13 @@ const char *	l_keyfile = NULL;
 	if ( l_rctx.crypt )
 		{
 		char	l_pass [VBK$K_PASSMAX + 2];
-		int	l_plen = s_vbkx$pass(l_keyfile, s_spec, l_pass, sizeof(l_pass));
+		int	l_plen = s_vbkx$pass(l_keyfile, s_name, l_pass, sizeof(l_pass));
 
 		l_status = (l_plen > 0) ? vbk$rd_setkey(&l_rctx, l_pass, (size_t) l_plen) : STS$K_ERROR;
 		vbk$crp_wipe(l_pass, sizeof(l_pass));
 
 		if ( (l_plen > 0) && (l_status == STS$K_ERROR) )
-			s_vbkx$msg("Saveset: %s - the passphrase does not open it", s_spec);
+			s_vbkx$msg("Saveset: %s - the passphrase does not open it", s_name);
 
 		if ( l_status == STS$K_ERROR )
 			{
@@ -2766,7 +2773,7 @@ const char *	l_keyfile = NULL;
 
 		if ( l_status == STS$K_WARN )
 			{
-			s_vbkx$msg("Saveset: %s - its trailer fails its authentication: read as a saveset without a catalog", s_spec);
+			s_vbkx$msg("Saveset: %s - its trailer fails its authentication: read as a saveset without a catalog", s_name);
 			s_bad	= 1;
 			}
 		}
@@ -2800,7 +2807,7 @@ const char *	l_keyfile = NULL;
 			l_rc	= s_vbkx$extract(&l_rctx, NULL, 0, 0, 0);
 
 			if ( !l_rc )
-				printf("%s: all files read, all checksums match\n", s_spec);
+				printf("%s: all files read, all checksums match\n", s_name);
 		}
 
 	vbk$rd_close(&l_rctx);

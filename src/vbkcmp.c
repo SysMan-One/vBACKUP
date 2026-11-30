@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKCMP"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -27,6 +27,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The standard input is named "(standard input)" in CATCOUNT and
+**		UNNAMED, not "-"
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		The entries of the catalog - at its place, or of a stream as they
@@ -446,7 +451,7 @@ int		l_hole;
 	if ( STS$K_ERROR == (l_hole = vbk$rd_seek(&a_cmp->rctx, &l_loc)) )
 		{
 		a_cmp->ndiff++;
-		$VBKMSG(VBACKUP$_UNNAMED, a_spec, "its catalog cannot be read");
+		$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "its catalog cannot be read");
 
 		return;
 		}
@@ -464,12 +469,12 @@ int		l_hole;
 	if ( l_hole )
 		{
 		a_cmp->ndiff++;
-		$VBKMSG(VBACKUP$_UNNAMED, a_spec, "its catalog is damaged");
+		$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "its catalog is damaged");
 		}
 	else if ( !(1 & vbk$rd_catcount(&a_cmp->rctx, a_cmp->ncat, &l_nent)) )
 		{
 		a_cmp->ndiff++;
-		$VBKMSG(VBACKUP$_CATCOUNT, a_spec, a_cmp->ncat, l_nent);
+		$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_spec), a_cmp->ncat, l_nent);
 		}
 }
 
@@ -566,7 +571,7 @@ int		l_status, l_scat = 0, l_shole = 0;
 		if ( !(1 & vbk$rd_catcount(&l_cmp->rctx, l_cmp->ncat, &l_nent)) )
 			{
 			l_cmp->ndiff++;
-			$VBKMSG(VBACKUP$_CATCOUNT, a_saveset, l_cmp->ncat, l_nent);
+			$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_saveset), l_cmp->ncat, l_nent);
 			}
 		}
 

@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X.01-26ECO02"
+#define	__IDENT__	"X.01-26ECO03"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.26.2"
+#define	__REV__		"1.26.3"
 #endif
 
 /*
@@ -30,6 +30,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		CATPLACE: a catalog entry whose place does not hold its FILE record,
+**		found by /EXTRACT in the record stream.  NAMELOOKUP: a user or a group
+**		database that fails a lookup by name on a restore.  VBK$SPECNAME: the
+**		standard input ("-") named "(standard input)" in a message
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		CATCOUNT: a catalog that holds another number of entries than the
@@ -241,6 +248,8 @@ enum	{
 	VBACKUP$K_MSG_NOTINSTREAM,		/* A file of the catalog not in the stream	*/
 	VBACKUP$K_MSG_BADNUM,			/* ... of IVQUAL: the column, what is wrong	*/
 	VBACKUP$K_MSG_CATCOUNT,			/* The catalog: not NENTRIES entries		*/
+	VBACKUP$K_MSG_CATPLACE,			/* ... an entry whose place does not hold it	*/
+	VBACKUP$K_MSG_NAMELOOKUP,		/* A name of the user database: lookup failed	*/
 
 	VBACKUP$K_MSG_MAX
 	};
@@ -349,6 +358,8 @@ enum	{
 #define	VBACKUP$_NOTINSTREAM	$VBKSTS(VBACKUP$K_MSG_NOTINSTREAM,	STS$K_ERROR)
 #define	VBACKUP$_BADNUM		$VBKSTS(VBACKUP$K_MSG_BADNUM,		STS$K_INFO)
 #define	VBACKUP$_CATCOUNT	$VBKSTS(VBACKUP$K_MSG_CATCOUNT,		STS$K_ERROR)
+#define	VBACKUP$_CATPLACE	$VBKSTS(VBACKUP$K_MSG_CATPLACE,		STS$K_WARN)
+#define	VBACKUP$_NAMELOOKUP	$VBKSTS(VBACKUP$K_MSG_NAMELOOKUP,	STS$K_WARN)
 
 /*
 **  A diagnostic is signalled by $VBKMSG: $PUTMSG_FAO of StarLet under the
@@ -363,6 +374,9 @@ enum	{
 #endif
 
 #define	$VBKMSG(a_sts, ...)	vbk$note((int) $PUTMSG_FAO((a_sts), ##__VA_ARGS__))
+
+/* A saveset named in a message: "-" is the standard input, named as STARTED names it */
+#define	VBK$SPECNAME(a_spec)	(strcmp((a_spec), "-") ? (a_spec) : "(standard input)")
 
 /*
 **  Every other text the utility makes goes through FAO too - no printf:

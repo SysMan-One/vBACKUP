@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKJNL"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -29,6 +29,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The standard input is named "(standard input)" in CATCOUNT and
+**		NOTRAILER, not "-"
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		VBK$JNL_REBUILD: an item of an SSET, a base, a saveset or a file not
@@ -827,7 +832,7 @@ int		l_ok = 1;
 
 		if ( !l_rctx.trailer )
 			{
-			$VBKMSG(VBACKUP$_NOTRAILER, l_spec);
+			$VBKMSG(VBACKUP$_NOTRAILER, VBK$SPECNAME(l_spec));
 			vbk$rd_close(&l_rctx);
 			continue;
 			}
@@ -935,7 +940,7 @@ int		l_ok = 1;
 
 		/* A catalog short of entries: its files missing are saved again by the next /SINCE=BACKUP - said all the same */
 		if ( l_ok && !(1 & vbk$rd_catcount(&l_rctx, l_count, &l_nent)) )
-			$VBKMSG(VBACKUP$_CATCOUNT, l_spec, l_count, l_nent);
+			$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(l_spec), l_count, l_nent);
 
 		for ( uint32_t i = 0; i < l_nbase; i++ )
 			free(l_base [i]);

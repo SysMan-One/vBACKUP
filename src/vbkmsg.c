@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKMSG"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -19,6 +19,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		CATPLACE: /EXTRACT found a FILE record by reading the whole record
+**		stream, not at the place its catalog entry gives (nothing lost).
+**		NAMELOOKUP: the user or group database failed a lookup by name on a
+**		restore (an error, not "no such name"): the numeric id saved is used
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		CATCOUNT: the catalog of a saveset holds another number of entries
@@ -207,7 +214,9 @@ static	EMSG_RECORD	s_msgtab [] = {
 	$VBKREC(VBACKUP$_ZCHECK,	"ZCHECK, Offset: !UQ - a record compressed did not decompress to the same octets: it is stored uncompressed (a fault of VBACKUP: report it)"),
 	$VBKREC(VBACKUP$_NOTINSTREAM,	"NOTINSTREAM, File: !AZ - not restored: the catalog has it, the record stream does not, though no block was lost"),
 	$VBKREC(VBACKUP$_BADNUM,	"BADNUM, Column: !UL - !AZ"),
-	$VBKREC(VBACKUP$_CATCOUNT,	"CATCOUNT, Saveset: !AZ - its catalog holds !UQ entries, its trailer counts !UQ: the catalog is damaged or incomplete")
+	$VBKREC(VBACKUP$_CATCOUNT,	"CATCOUNT, Saveset: !AZ - its catalog holds !UQ entries, its trailer counts !UQ: the catalog is damaged or incomplete"),
+	$VBKREC(VBACKUP$_CATPLACE,	"CATPLACE, File: !AZ - its record was not at the place its catalog entry gives: it was found by reading the whole record stream"),
+	$VBKREC(VBACKUP$_NAMELOOKUP,	"NAMELOOKUP, !AZ: !AZ, errno: !SL - cannot be looked up (!AZ): the numeric id saved is used")
 	};
 
 static	EMSG_RECORD_DESC	s_msgdsc = {

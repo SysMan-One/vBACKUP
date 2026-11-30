@@ -16,19 +16,27 @@
 **		  does and does not report.
 **		- getpwuid_r(), getgrgid_r(), getpwnam_r(), getgrnam_r(): ERANGE
 **		  for a buffer smaller than a size given, as for an entry
-**		  larger than that (a group of many members).
+**		  larger than that (a group of many members);
+**		- getpwnam_r(), getgrnam_r() - the lookups of a restore by
+**		  name: an error given, as of an LDAP that cannot be reached
+**		  (EIO), or ENOENT - "no such name" as some modules of NSS say it.
 **
 **		Environment (nothing set - nothing changed):
 **		  FAULT_SPOOL	- "w": the writes fail, "r": the reads fail;
 **		  FAULT_AT	- the octets that pass before, 0 by default;
 **		  FAULT_HIT	- a file: created when a failure was injected;
-**		  FAULT_PWMIN	- the size a buffer of the lookups must have.
+**		  FAULT_PWMIN	- the size a buffer of the lookups must have;
+**		  FAULT_NAMERR	- the errno (a number) the lookups by name give.
 **
 **  AUTHOR:	StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
 **
 **  CREATION DATE:  29-NOV-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		FAULT_NAMERR: getpwnam_r, getgrnam_r fail with an errno given
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		Initial version (TheWorks todos of 29-NOV-2026: a catalog spool
@@ -38,8 +46,8 @@
 */
 
 #define	__MODULE__	"FAULT"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 #ifndef	_GNU_SOURCE
 #define	_GNU_SOURCE	1
@@ -191,6 +199,23 @@ const char *	l_min = getenv("FAULT_PWMIN");
 	return	0;
 }
 
+/*
+**  The lookups by name: FAULT_NAMERR - the errno they give, 0 - none set
+*/
+static	int	s_namerr	(void)
+{
+const char *	l_err = getenv("FAULT_NAMERR");
+
+	if ( l_err && atoi(l_err) )
+		{
+		s_hit();
+
+		return	atoi(l_err);
+		}
+
+	return	0;
+}
+
 int	getpwuid_r	(uid_t a_uid, struct passwd *a_pw, char *a_buf, size_t a_len, struct passwd **a_res)
 {
 static	int	(*l_next) (uid_t, struct passwd *, char *, size_t, struct passwd **);
@@ -224,8 +249,12 @@ static	int	(*l_next) (gid_t, struct group *, char *, size_t, struct group **);
 int	getpwnam_r	(const char *a_name, struct passwd *a_pw, char *a_buf, size_t a_len, struct passwd **a_res)
 {
 static	int	(*l_next) (const char *, struct passwd *, char *, size_t, struct passwd **);
+int		l_rc;
 
 	*a_res	= NULL;
+
+	if ( (l_rc = s_namerr()) )
+		return	l_rc;
 
 	if ( s_small(a_len) )
 		return	ERANGE;
@@ -239,8 +268,12 @@ static	int	(*l_next) (const char *, struct passwd *, char *, size_t, struct pass
 int	getgrnam_r	(const char *a_name, struct group *a_gr, char *a_buf, size_t a_len, struct group **a_res)
 {
 static	int	(*l_next) (const char *, struct group *, char *, size_t, struct group **);
+int		l_rc;
 
 	*a_res	= NULL;
+
+	if ( (l_rc = s_namerr()) )
+		return	l_rc;
 
 	if ( s_small(a_len) )
 		return	ERANGE;

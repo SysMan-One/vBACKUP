@@ -24,7 +24,18 @@
 #			  under the save): the save fails;
 #			- owner and group names whose entries do not fit 4 KB
 #			  (ERANGE): saved all the same, and mapped back by them
-#			  on a restore.
+#			  on a restore;
+#			- (small leftovers of 3c91f84) CATCOUNT from a pipe names
+#			  "(standard input)", in vbkx too; /EXTRACT of a catalog entry whose
+#			  place does not hold its file (test/catcut.c -far,
+#			  -other) searches the stream (CATPLACE), one the stream
+#			  lacks (-name) is NOTINSTREAM, never NOTFOUND, one PRESENT
+#			  NOTFOUND; a file in a missing volume or in bad blocks is
+#			  FILLOST, each bad block said once; a file cut short is
+#			  FILDAMAGED; a restore whose lookups by name fail (EIO)
+#			  says it once for each name and completes with a warning
+#			  (run as a user other than root, the ids are the user's
+#			  own either way), ENOENT says nothing.
 #
 #	DESCRIPTION:	VBACKUP, VBKX name the images, FAULT the shim, CATCUT
 #			the tool, SCRATCH a directory the script may fill and
@@ -37,6 +48,8 @@
 #	MODIFICATION HISTORY:
 #
 #		29-NOV-2026	RRL	X-01 : Initial version (TheWorks todos of 29-NOV-2026).
+#		29-NOV-2026	RRL	X-02 : CATCOUNT of a pipe, /EXTRACT of an entry misplaced, NAMELOOKUP
+#						(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 #
 #---
 
@@ -137,6 +150,7 @@ rm -rf r2
 cat cut.bck | $VB - r2 > r2.log 2>&1
 l_rc=$?
 check '[ $l_rc = 2 ] && grep -q CATCOUNT r2.log && diff -r --no-dereference src r2/src > /dev/null' "restore of a short catalog from a pipe: status $l_rc, $(grep -- '-[EWF]-' r2.log)"
+check 'grep -q "CATCOUNT, Saveset: (standard input) - " r2.log && ! grep -q "Saveset: - " r2.log' "a pipe named in CATCOUNT: $(grep CATCOUNT r2.log)"
 
 rm -rf r3
 cat good.bck | $VB - r3 > r3.log 2>&1
@@ -149,6 +163,7 @@ check '[ $l_rc != 0 ] && grep -q CATCOUNT c1.log' "/COMPARE of a short catalog: 
 cat cut.bck | $VB - /COMPARE > c2.log 2>&1
 l_rc=$?
 check '[ $l_rc != 0 ] && grep -q CATCOUNT c2.log' "/COMPARE of a short catalog from a pipe: status $l_rc, $(grep -- '-[EWF]-' c2.log)"
+check 'grep -q "CATCOUNT, Saveset: (standard input) - " c2.log && ! grep -q "Saveset: - " c2.log' "a pipe named in CATCOUNT of /COMPARE: $(grep CATCOUNT c2.log)"
 
 $VB good.bck /COMPARE > c3.log 2>&1
 check '[ $? = 0 ] && ! grep -q CATCOUNT c3.log' "/COMPARE of the whole saveset: $(grep -- '-[EWF]-' c3.log)"
@@ -193,6 +208,66 @@ src/d2/big)
 *)	fail "the last entry is not src/d2/big: $LAST" ;;
 esac
 
+# /EXTRACT of an entry the catalog has whose place does not hold its file: the stream is searched, never NOTFOUND
+for MODE in far other name; do
+	$CUT -$MODE good.bck m-$MODE.bck > mc.log 2>&1
+	l_rc=$?
+	check '[ $l_rc = 0 ] && [ -s m-$MODE.bck ]' "catcut -$MODE: $(cat mc.log)"
+done
+
+$VB good.bck /EXTRACT="$LAST" > x0.out 2> x0.log
+l_rc=$?
+check '[ $l_rc = 0 ] && cmp -s x0.out "$LAST" && ! grep -q -E "CATPLACE|NOTFOUND" x0.log' "/EXTRACT from a whole catalog: $(grep -- '-[EWF]-' x0.log)"
+
+for MODE in far other; do
+	$VB m-$MODE.bck /EXTRACT="$LAST" > xm.out 2> xm.log
+	l_rc=$?
+	check '[ $l_rc = 1 ] && grep -q "CATPLACE, File: $LAST " xm.log && ! grep -q NOTFOUND xm.log && cmp -s xm.out "$LAST"' \
+		"/EXTRACT of an entry whose place is wrong (-$MODE): status $l_rc, $(grep -- '-[EWF]-' xm.log)"
+done
+
+# ... the other entries of that catalog kept their places: no CATPLACE for them
+$VB m-far.bck /EXTRACT=src/d0/bulk > xk.out 2> xk.log
+l_rc=$?
+check '[ $l_rc = 0 ] && cmp -s xk.out src/d0/bulk && ! grep -q CATPLACE xk.log' "/EXTRACT of an entry catcut left alone: $(grep -- '-[EWF]-' xk.log)"
+
+$VB m-name.bck /EXTRACT=src/nowhere > xn.out 2> xn.log
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "NOTINSTREAM, File: src/nowhere " xn.log && ! grep -q -E "NOTFOUND|CATPLACE" xn.log && [ ! -s xn.out ]' \
+	"/EXTRACT of an entry the stream lacks: status $l_rc, $(grep -- '-[EWF]-' xn.log)"
+
+# An entry PRESENT of an incremental saveset has no place: not saved in it - NOTFOUND, not a damaged catalog
+$VB k-incr.bck /EXTRACT="$LAST" > xp.out 2> xp.log
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q NOTFOUND xp.log && ! grep -q -E "CATPLACE|NOTINSTREAM" xp.log' "/EXTRACT of an entry PRESENT: status $l_rc, $(grep -- '-[EWF]-' xp.log)"
+
+# Its volume missing: the file was lost with it (FILLOST), the catalog is not blamed
+rm -rf mv && mkdir mv && cp k-vols.bck* mv/ && rm -f mv/k-vols.bck.004
+$VB mv/k-vols.bck /EXTRACT=src/d1/file-with-a-longer-name-150 > xv.out 2> xv.log
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q MISSVOL xv.log && grep -q FILLOST xv.log && ! grep -q -E "CATPLACE|NOTINSTREAM|NOTFOUND" xv.log' \
+	"/EXTRACT of a file in a missing volume: status $l_rc, $(grep -- '-[EWF]-' xv.log)"
+
+# Bad blocks where its records are: each said once, though the stream is read again; the file lost, the catalog not blamed
+#	The block of its FILE record (the first place its name is in), and another of its group (10 blocks and a parity block,
+#	from block 1 on: one bad block of a group is rebuilt) - before it, the catalog may begin after it
+l_at=$(grep -obUa "$LAST" good.bck | head -1 | cut -d: -f1)
+l_b=$(( ${l_at:-0} / 65536 ))
+l_o=$(( l_b - 1 ))
+[ $(( (l_b - 1) % 11 )) != 0 ] || l_o=$(( l_b + 1 ))
+cp good.bck lb.bck
+for l_n in $l_o $l_b; do printf 'XXXXXXXXXXXXXXXX' | dd of=lb.bck bs=1 seek=$((l_n * 65536 + 100)) conv=notrunc 2> /dev/null; done
+$VB lb.bck /EXTRACT="$LAST" > xb.out 2> xb.log
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q BLKLOST xb.log && [ -z "$(grep -o "BLKLOST, Block: [0-9]*" xb.log | sort | uniq -d)" ] && grep -q -E "FILLOST|FILDAMAGED" xb.log \
+	&& ! grep -q -E "CATPLACE|NOTINSTREAM|NOTFOUND" xb.log' "/EXTRACT through bad blocks: status $l_rc, $(grep -- '-[EWF]-' xb.log)"
+
+# A saveset cut in the middle of the file: what was written is incomplete - an error, not warnings only
+head -c 800000 good.bck > tc.bck
+$VB tc.bck /EXTRACT=src/d0/bulk xt.out > xt.log 2>&1
+l_rc=$?
+check '[ $l_rc = 2 ] && grep -q "FILDAMAGED, File: src/d0/bulk " xt.log' "/EXTRACT of a file cut short: status $l_rc, $(grep -- '-[EWF]-' xt.log)"
+
 rm -f j.jnl
 $VB cut.bck /RECORD /JOURNAL=$S/j.jnl > j1.log 2>&1
 l_rc=$?
@@ -210,6 +285,7 @@ rm -rf v3 && mkdir v3
 cat cut.bck | $VX x - -C v3 > v3.log 2>&1
 l_rc=$?
 check '[ $l_rc != 0 ] && grep -q "catalog holds" v3.log && diff -r --no-dereference src v3/src > /dev/null' "vbkx x of a short catalog from a pipe: status $l_rc, $(cat v3.log)"
+check 'grep -q "Saveset: (standard input) - its catalog holds" v3.log && ! grep -q "Saveset: - " v3.log' "vbkx names a pipe: $(cat v3.log)"
 
 rm -rf v4 && mkdir v4
 $VX x cut.bck -C v4 "$LAST" > v4.log 2>&1
@@ -248,5 +324,22 @@ rm -rf pwr hit
 FAULT_PWMIN=40000 FAULT_HIT=hit LD_PRELOAD=$SHIM $VB pw.bck pwr /OWNER=ORIGINAL > pwr.log 2>&1
 l_rc=$?
 check '[ $l_rc = 0 ] && [ -f hit ] && ! grep -q NOMEM pwr.log && [ "$(stat -c %U:%G pwr/src/d2/big)" = "$OWN" ]' "a restore by names larger than 4 KB: status $l_rc, $(grep -- '-[EWF]-' pwr.log | head -2)"
+
+#
+#	6. The user and group database failing the lookups by name of a restore (EIO of an LDAP): said once for each name
+#
+rm -rf lk hit
+FAULT_NAMERR=5 FAULT_HIT=hit LD_PRELOAD=$SHIM $VB pw.bck lk /OWNER=ORIGINAL > lk.log 2>&1
+l_rc=$?
+check '[ $l_rc = 1 ] && [ -f hit ] && [ "$(grep -c "NAMELOOKUP, User: $(id -un), errno: 5 " lk.log)" = 1 ] \
+	&& [ "$(grep -c "NAMELOOKUP, Group: $(id -gn), errno: 5 " lk.log)" = 1 ] && [ "$(stat -c %u:%g lk/src/d2/big)" = "$(id -u):$(id -g)" ] \
+	&& diff -r --no-dereference src lk/src > /dev/null' "a restore whose lookups by name fail: status $l_rc, $(grep -- '-[EWF]-' lk.log | head -4)"
+
+# ENOENT is "no such name" to some modules of NSS: nothing said
+rm -rf lk2 hit
+FAULT_NAMERR=2 FAULT_HIT=hit LD_PRELOAD=$SHIM $VB pw.bck lk2 /OWNER=ORIGINAL > lk2.log 2>&1
+l_rc=$?
+check '[ $l_rc = 0 ] && [ -f hit ] && ! grep -q -E "NAMELOOKUP|NOMEM" lk2.log && [ "$(stat -c %u:%g lk2/src/d2/big)" = "$(id -u):$(id -g)" ]' \
+	"a restore whose lookups by name say ENOENT: status $l_rc, $(grep -- '-[EWF]-' lk2.log | head -2)"
 
 tap_end

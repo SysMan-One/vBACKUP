@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKLST"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 /*
 **++
@@ -23,6 +23,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		The standard input is named "(standard input)" in CATCOUNT and
+**		NOTRAILER, not "-"
+**		(TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26		29-NOV-2026	RRL
 **		The entries of the catalog are counted and set against NENTRIES of
@@ -376,7 +381,7 @@ const uint8_t *	l_val, *l_body;
 
 	/* Fewer entries than the TRAILER counts: the listing is short, and that is said */
 	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
-		return	$VBKMSG(VBACKUP$_CATCOUNT, a_lst->opts->input [0], l_count, l_nent);
+		return	$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_lst->opts->input [0]), l_count, l_nent);
 
 	return	STS$K_SUCCESS;
 }
@@ -500,7 +505,7 @@ int		l_status;
 		{
 		/* A pipe has its catalog at its end: it is listed as it is read, and that is no fault */
 		if ( !l_rctx.trailer && !l_rctx.isstream )
-			$VBKMSG(VBACKUP$_NOTRAILER, l_spec);
+			$VBKMSG(VBACKUP$_NOTRAILER, VBK$SPECNAME(l_spec));
 
 		if ( !l_rctx.isstream )
 			$VBKMSG(VBACKUP$_NOCATALOG, l_spec);
@@ -524,7 +529,7 @@ int		l_status;
 
 	/* A stream: its TRAILER is known only at its end - a stream that ended without one was cut */
 	if ( l_rctx.isstream && l_rctx.eof && !l_rctx.trailer && !l_rctx.trlraw )
-		$VBKMSG(VBACKUP$_NOTRAILER, l_spec);
+		$VBKMSG(VBACKUP$_NOTRAILER, VBK$SPECNAME(l_spec));
 
 	vbk$rd_close(&l_rctx);
 

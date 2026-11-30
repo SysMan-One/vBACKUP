@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKATR"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -30,6 +30,15 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A restore whose lookup of an owner or a group by name fails with an
+**		error - not "no such name" (0 or ENOENT, no entry), not ENOMEM - says
+**		it once for that name (NAMELOOKUP: the name, errno) and keeps the
+**		numeric id saved, and that name is not asked again; before, an LDAP
+**		that answered EIO gave the numeric ids silently.  S_VBK$GETENT takes
+**		ENOENT for "no such entry", by name and by id (TheWorks todo of
+**		29-NOV-2026: small leftovers of 3c91f84).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		The names of owners and groups are looked up with a buffer that grows
@@ -105,6 +114,7 @@ typedef struct vbk_namc_t
 } VBK$NAMC;
 
 static	VBK$NAMC	s_ucache [VBK$K_NAMCACHE], s_gcache [VBK$K_NAMCACHE];
+static	VBK$HASH	s_lkwarned [2];		/* Names whose lookup failed, said: users, groups */
 static	char		s_link [VBACKUP$K_SZ_PATH];
 
 
@@ -131,7 +141,8 @@ static	char		s_link [VBACKUP$K_SZ_PATH];
 **
 **  RETURN VALUE:
 **	0, or the error of the lookup: ENOMEM - the buffer cannot be had,
-**	ERANGE - the entry does not fit even VBK$K_PWBUFMAX.
+**	ERANGE - the entry does not fit even VBK$K_PWBUFMAX; another - the
+**	database failed (EIO, ...).  ENOENT is "no such entry": 0, not found.
 **--
 */
 static	int	s_vbk$getent	(
@@ -178,6 +189,14 @@ int		l_rc;
 		l_sz	= ((2 * l_sz) < VBK$K_PWBUFMAX) ? (2 * l_sz) : VBK$K_PWBUFMAX;
 		}
 
+	/* Some modules of NSS say "no such entry" by ENOENT, not by 0 and no result */
+	if ( l_rc == ENOENT )
+		{
+		l_rc	= 0;
+		l_pres	= NULL;
+		l_gres	= NULL;
+		}
+
 	if ( l_rc )
 		{
 		free(l_buf);
@@ -189,6 +208,34 @@ int		l_rc;
 	*a_found = (l_pres != NULL) || (l_gres != NULL);
 
 	return	0;
+}
+
+
+/*
+**  A lookup by name on a restore failed with <a_err>: ENOMEM is said each
+**  time (another file may get its memory); another error (EIO of an LDAP,
+**  ERANGE past VBK$K_PWBUFMAX) once for each name - it is the same for
+**  every file of that owner.  A name not remembered for want of memory is
+**  said again the next time.
+*/
+static	void	s_vbk$lkfail	(
+		int		a_group,
+	const	char *		a_name,
+		int		a_err
+			)
+{
+	if ( a_err == ENOMEM )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+		return;
+		}
+
+	if ( vbk$hash_get(&s_lkwarned [a_group], a_name) )
+		return;
+
+	$VBKMSG(VBACKUP$_NAMELOOKUP, a_group ? "Group" : "User", a_name, a_err, strerror(a_err));
+	vbk$hash_put(&s_lkwarned [a_group], a_name, (void *) &s_lkwarned [a_group], NULL);
 }
 
 
@@ -776,8 +823,14 @@ int		l_found, l_rc;
 	*a_uid	= a_attr->uid;
 	*a_gid	= a_attr->gid;
 
-	/* By the names where this system has them - an entry larger than 4 KB too; one not looked up for want of memory is said */
-	if ( a_attr->uname )
+	/*
+	**  By the names where this system has them - an entry larger than 4 KB
+	**  too.  One not looked up for want of memory is said; one the database
+	**  failed to look up (EIO of an LDAP) is said once, the numeric id kept,
+	**  and not asked again: an LDAP that cannot be reached may take its
+	**  time out for every file.
+	*/
+	if ( a_attr->uname && !vbk$hash_get(&s_lkwarned [0], a_attr->uname) )
 		{
 		if ( !(l_rc = s_vbk$getent(2, 0, a_attr->uname, &l_pw, NULL, &l_buf, &l_found)) )
 			{
@@ -786,11 +839,10 @@ int		l_found, l_rc;
 
 			free(l_buf);
 			}
-		else if ( l_rc == ENOMEM )
-			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		else	s_vbk$lkfail(0, a_attr->uname, l_rc);
 		}
 
-	if ( a_attr->gname )
+	if ( a_attr->gname && !vbk$hash_get(&s_lkwarned [1], a_attr->gname) )
 		{
 		if ( !(l_rc = s_vbk$getent(3, 0, a_attr->gname, NULL, &l_gr, &l_buf, &l_found)) )
 			{
@@ -799,8 +851,7 @@ int		l_found, l_rc;
 
 			free(l_buf);
 			}
-		else if ( l_rc == ENOMEM )
-			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		else	s_vbk$lkfail(1, a_attr->gname, l_rc);
 		}
 
 	return	STS$K_SUCCESS;

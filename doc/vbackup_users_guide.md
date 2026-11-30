@@ -2182,7 +2182,13 @@ checked against the file CRC (CRCERR).
 
 A name that is not in the saveset gives NOTFOUND; a file that is not
 regular gives UNSUPP. An existing output file is kept (FILEEXISTS) unless
-`/REPLACE` is given.
+`/REPLACE` is given. A name the catalog has whose record cannot be had at
+the place the catalog gives (a damaged saveset, a lost block, a missing
+volume) is searched for in the whole record stream: found there with
+nothing lost, it is extracted and CATPLACE says the catalog was wrong; not
+found, it is FILLOST (blocks or a volume were lost) or NOTINSTREAM - not
+NOTFOUND. A file the saveset ends in the middle of (or whose records stop
+before its end) is FILDAMAGED: the output is incomplete.
 
 **Example**
 
@@ -2658,7 +2664,10 @@ with IVQUAL; an owner that cannot be set, with ATTRERR.
 The names of the owner and the group are saved with every file, and looked
 up again on a restore, however large their entries in the user and group
 database are (a group of thousands of members takes more than 4 KB: before
-X.01-26 its files were saved without the group name).
+X.01-26 its files were saved without the group name). A name the database
+fails to look up on a restore - an error, such as EIO of an LDAP server
+that cannot be reached, not "no such name" - is said once for that name
+(NAMELOOKUP), and its files get the numeric id saved.
 
 **Example**
 
@@ -3361,6 +3370,23 @@ with `vbkx l`, which reads the whole stream then; make a new full save.
 
 ---
 
+**CATPLACE**, File: *name* - its record was not at the place its catalog entry gives: it was found by reading the whole record stream
+
+**Facility:** VBACKUP. **Severity:** Warning.
+
+**Explanation:** `/EXTRACT` found the name in the catalog, but the place
+its entry gives did not lead to its FILE record: the place is not in the
+saveset, or another record is there. The whole record stream was searched,
+as for a saveset without a catalog, and the file was found and extracted
+(checked as always: CRCERR; unless the output is refused, FILEEXISTS or
+OPENOUT), with no block lost on the way: the catalog entry is wrong. A file not found by that search is FILLOST (blocks or a
+volume were lost) or NOTINSTREAM, without CATPLACE.
+
+**User Action:** Check the extracted file; verify the saveset with
+`/COMPARE` or `vbkx t`, and make a new save.
+
+---
+
 **CMPSUMM**, Files: *n*, Differences: *n* - compared
 
 **Facility:** VBACKUP. **Severity:** Informational.
@@ -3574,7 +3600,10 @@ parts. Since X01-22 it also names the file at which lost blocks, or the
 end of an interrupted saveset, cut a SOLID record (Section 3.7): the
 files before it in the SOLID are restored whole, it is restored as far
 as it came, the files after it are FILLOST. A saveset with compressed
-data read by VBACKUP before X01-04 gives this message as well.
+data read by VBACKUP before X01-04 gives this message as well. Since
+X.01-26 `/EXTRACT` also names with it a file whose records stop before its
+end - the saveset ends there (an interrupted save, a volume cut short) or
+cannot be read further - with no bad block involved: the output is short.
 
 **User Action:** Restore the file from another saveset. All files not named
 in a message are correct.
@@ -3898,6 +3927,23 @@ left the volume out (its own MISSVOL).
 
 ---
 
+**NAMELOOKUP**, User|Group: *name*, errno: *n* - cannot be looked up (*reason*): the numeric id saved is used
+
+**Facility:** VBACKUP. **Severity:** Warning.
+
+**Explanation:** A restore with `/OWNER=ORIGINAL` looks the owner and the
+group saved with a file up by their names. The user or group database
+failed that lookup with an error - not "no such name": EIO of an LDAP or
+NIS server that cannot be reached, for example, or an entry too large even
+for 16 MB. The files of that name get the numeric id saved, as when the
+name is unknown here. It is said once for each name, and the name is not
+asked again; for want of memory it is NOMEM instead.
+
+**User Action:** Mend the database (`getent passwd` *name*), and restore
+again those files whose numeric ids are wrong here; or give `/OWNER=`*user*.
+
+---
+
 **NOCATALOG**, Saveset: *saveset* - has no catalog: it is listed by reading it whole
 
 **Facility:** VBACKUP. **Severity:** Warning.
@@ -4008,7 +4054,10 @@ display it; success is shown by COMPLETED and the exit status 0.
 **Facility:** VBACKUP. **Severity:** Error.
 
 **Explanation:** `/EXTRACT` names a file that the saveset does not hold.
-The name must be exact, as `/LIST` shows it, without wildcards.
+The name must be exact, as `/LIST` shows it, without wildcards. A file an
+incremental saveset only lists as present (saved in an earlier one) is not
+in it either. A name the catalog has with a place, but the record stream
+does not, is NOTINSTREAM or FILLOST instead (see CATPLACE).
 
 **User Action:** List the saveset and give the stored name.
 

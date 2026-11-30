@@ -691,6 +691,10 @@ else, who cannot give files away anyway.
 
 user gives all files to that user.
 
+A name the user or group database fails to look up (an LDAP server
+that cannot be reached: EIO) is said once, NAMELOOKUP; its files get
+the number saved.
+
 ## /LIST -- list the saveset
 
 ```
@@ -734,7 +738,9 @@ It is meant for programs to read.
 Writes the contents of one file to the output-spec, or to the
 standard output. The name is exact, without wildcards; /LIST shows
 it. The file is found through the catalog, so this is fast even in a
-big saveset.
+big saveset. When the catalog's place for it does not hold it, the
+whole saveset is searched (found: CATPLACE; lost: FILLOST; never there: NOTINSTREAM). A file the
+saveset ends in the middle of is FILDAMAGED.
 
 ```
 $ vbackup home.bck /EXTRACT=rrl/notes.txt | less
@@ -1225,6 +1231,17 @@ refuses the saveset (it would delete what the catalog lacks), and
 writes such a saveset. List it with "vbkx l", which then reads the
 whole stream, and make a new full save.
 
+**%VBACKUP-W-CATPLACE.** /EXTRACT found the name in the catalog, but
+not the file at the place the catalog gives; it found the file by
+reading the whole saveset, nothing lost on the way, and extracted and
+checked it. The catalog entry is wrong: verify the saveset and make a
+new save.
+
+**%VBACKUP-W-NAMELOOKUP.** On a restore the user or group database
+failed to look a name up (EIO of an LDAP server, for example): the
+files of that name get the user or group number saved. It is said
+once for each name. Mend the database, or give /OWNER=user.
+
 **%VBACKUP-W-UNNAMED.** Blocks were lost, and the saveset has no
 catalog, or its catalog was damaged too. Some files may be missing
 from the output, and VBACKUP cannot name them all. Compare the output
@@ -1327,6 +1344,7 @@ that were in the cache stay there.
 %VBACKUP-E-FILLOST      a file was not restored: its records were lost
 %VBACKUP-E-NOTINSTREAM  a file of the catalog is not in the record stream
 %VBACKUP-E-CATCOUNT     the catalog does not hold the entries the trailer counts
+%VBACKUP-W-CATPLACE     /EXTRACT: the file was not where the catalog says: found elsewhere
 %VBACKUP-W-UNNAMED      files were lost and cannot all be named
 %VBACKUP-E-PHYSMOUNTED  /PHYSICAL: the device is mounted
 %VBACKUP-E-PHYSHELD     /PHYSICAL: the device is in use (LVM, RAID, swap)
@@ -1359,6 +1377,7 @@ that were in the cache stay there.
 %VBACKUP-E-COMPARERR    a difference between the saveset and the disk
 %VBACKUP-W-ATTRERR      an attribute could not be restored
 %VBACKUP-W-UNSUPP       a file of this type could not be restored
+%VBACKUP-W-NAMELOOKUP   the user or group database failed a lookup: the number is used
 %VBACKUP-E-NOTFOUND     /EXTRACT: no such file in the saveset
 %VBACKUP-W-NOFILES      a specification selected no file
 %VBACKUP-W-TOODEEP      directories are nested too deep

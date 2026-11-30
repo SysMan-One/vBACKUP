@@ -55,6 +55,17 @@
 **		up with a buffer that grows on ERANGE (VBKATR) (TheWorks todos of
 **		29-NOV-2026).
 **
+**		In the modules (this one unchanged, X.01-26 not yet released):
+**		/EXTRACT of a name whose catalog place cannot be reached searches the
+**		record stream (CATPLACE when found there, nothing lost), and one the
+**		stream lacks too is FILLOST or NOTINSTREAM, not NOTFOUND; a file cut
+**		before its FEND is FILDAMAGED (VBKRST); a restore whose lookup of an
+**		owner or a group by name fails with an error (EIO of an LDAP) says it
+**		once for the name (NAMELOOKUP) and keeps the numeric id (VBKATR); the
+**		standard input is "(standard input)" in CATCOUNT, NOTRAILER, NOTINCR
+**		and UNNAMED (VBKRST, VBKLST, VBKCMP, VBKJNL) and in the messages of
+**		vbkx (TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
 **		In the modules (this one unchanged, X.01-26 not yet released): an
 **		out-of-memory on the way of a save - the walk, a catalog entry, the
 **		hard link table, a record body, a group of small files, the ring of

@@ -11,7 +11,15 @@
 **		lost the end of its entries (TheWorks todo of 29-NOV-2026); the
 **		readers must say so (CATCOUNT), not take it for the whole.
 **
-**		catcut <saveset> <new saveset>
+**		catcut [-far | -other | -name] <saveset> <new saveset>
+**
+**		With an option the entry is kept, and changed: -far - its
+**		place moved past the end of the saveset; -other - its place
+**		that of the entry before it (another FILE record, unless both
+**		lie in one SOLID: give a saveset made /NOSOLID); -name - its
+**		name one the record stream does not hold ("src/nowhere").  NENTRIES
+**		agrees: that is a catalog whose entry cannot be followed to its
+**		file (TheWorks todo of 29-NOV-2026: /EXTRACT said NOTFOUND).
 **
 **		The saveset is to be a plain one - not encrypted, not
 **		compressed (the records of a SOLID come apart on the read),
@@ -25,6 +33,10 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-26ECO01	29-NOV-2026	RRL
+**		-far, -other, -name: the last entry kept, its place or its name
+**		changed (TheWorks todo of 29-NOV-2026: small leftovers of 3c91f84).
+**
 **	X.01-26		29-NOV-2026	RRL
 **		Initial version (TheWorks todo of 29-NOV-2026: no reader compared
 **		NENTRIES with the catalog it read).
@@ -33,8 +45,8 @@
 */
 
 #define	__MODULE__	"CATCUT"
-#define	__IDENT__	"X.01-26"
-#define	__REV__		"1.26.0"
+#define	__IDENT__	"X.01-26ECO01"
+#define	__REV__		"1.26.1"
 
 #include	<stdio.h>
 #include	<stdlib.h>
@@ -43,6 +55,51 @@
 #include	"vbkfmt.h"
 #include	"vbkrd.h"
 #include	"vbkwrt.h"
+
+/*
+**  The entry <a_ent> (TLV items, <a_elen> octets) into <a_out>, changed as
+**  <a_mode> says; <a_prev> - the entry before it, for -other
+*/
+static	int	s_change	(
+	const	char *		a_mode,
+	const	uint8_t *	a_ent,
+		uint32_t	a_elen,
+	const	uint8_t *	a_prev,
+		uint32_t	a_plen,
+		VBK$TLVB *	a_out
+			)
+{
+const uint8_t *	l_val;
+uint32_t	l_pos = 0, l_vlen, l_n = 0;
+uint16_t	l_tag;
+
+	while ( 1 & vbk$tlv_next(a_ent, a_elen, &l_pos, &l_tag, &l_vlen, &l_val) )
+		{
+		int	l_loc = (l_tag == VBK$K_TAG_LOCVOL) || (l_tag == VBK$K_TAG_LOCBLK) || (l_tag == VBK$K_TAG_LOCOFF);
+
+		if ( !strcmp(a_mode, "-far") && (l_tag == VBK$K_TAG_LOCBLK) )
+			l_n += vbk$tlv_u64(a_out, l_tag, vbk$tlv_getu(l_vlen, l_val) + 1000000) & 1;
+		else if ( !strcmp(a_mode, "-name") && (l_tag == VBK$K_TAG_PATH) )
+			l_n += vbk$tlv_put(a_out, l_tag, 11, "src/nowhere") & 1;
+		else if ( !strcmp(a_mode, "-other") && l_loc )
+			{
+			const uint8_t *	l_pval;
+			uint32_t	l_ppos = 0, l_pvlen;
+			uint16_t	l_ptag;
+
+			if ( !a_prev )
+				return	0;
+
+			while ( 1 & vbk$tlv_next(a_prev, a_plen, &l_ppos, &l_ptag, &l_pvlen, &l_pval) )
+				if ( l_ptag == l_tag )
+					l_n += vbk$tlv_put(a_out, l_tag, l_pvlen, l_pval) & 1;
+			}
+		else	vbk$tlv_put(a_out, l_tag, l_vlen, l_val);
+		}
+
+	/* Something written in place of what was there, or the option found nothing to change */
+	return	l_n != 0;
+}
 
 int	main	(int argc, char **argv)
 {
@@ -56,10 +113,18 @@ uint32_t	l_len, l_catlen = 0, l_pos = 0, l_vlen, l_nvols;
 uint64_t	l_nblocks;
 uint16_t	l_type, l_tag;
 int		l_first = 1;
+const char *	l_mode = NULL;
 
-	if ( argc != 3 )
+	if ( (argc == 4) && (argv [1][0] == '-') )
 		{
-		fprintf(stderr, "catcut: usage: catcut <saveset> <new saveset>\n");
+		l_mode	= argv [1];
+		argv++;
+		argc--;
+		}
+
+	if ( (argc != 3) || (l_mode && strcmp(l_mode, "-far") && strcmp(l_mode, "-other") && strcmp(l_mode, "-name")) )
+		{
+		fprintf(stderr, "catcut: usage: catcut [-far | -other | -name] <saveset> <new saveset>\n");
 		return	2;
 		}
 
@@ -98,7 +163,9 @@ int		l_first = 1;
 
 		if ( l_type == VBK$K_RT_END )
 			{
-			uint32_t	l_off = 0, l_last = 0;
+			uint32_t	l_off = 0, l_last = 0, l_prev = 0, l_n = 0, l_newlen;
+			uint8_t *	l_new;
+			VBK$TLVB	l_ent = {0};
 
 			/* The last entry of the last CATALOG record: where it begins is where the record now ends */
 			while ( (l_off + 4) <= l_catlen )
@@ -108,11 +175,35 @@ int		l_first = 1;
 				if ( (l_off + 4 + l_elen) > l_catlen )
 					break;
 
+				l_prev	= l_last;
 				l_last	= l_off;
 				l_off	+= 4 + l_elen;
+				l_n++;
 				}
 
-			if ( !l_catlen || !(1 & vbk$wrt_record(&l_wctx, VBK$K_RT_CATALOG, l_cat, l_last, l_first ? &l_catloc : NULL)) )
+			if ( !l_catlen )
+				return	fprintf(stderr, "catcut: no CATALOG record\n"), 2;
+
+			/* An option: the entry goes out changed, after those before it */
+			l_newlen = l_last;
+
+			if ( l_mode )
+				{
+				if ( !s_change(l_mode, l_cat + l_last + 4, vbk$get32(l_cat + l_last), (l_n > 1) ? l_cat + l_prev + 4 : NULL,
+						(l_n > 1) ? vbk$get32(l_cat + l_prev) : 0, &l_ent) )
+					return	fprintf(stderr, "catcut: the last entry cannot be changed by %s\n", l_mode), 2;
+
+				if ( !(l_new = realloc(l_cat, (size_t) l_last + 4 + l_ent.len)) )
+					return	fprintf(stderr, "catcut: no memory\n"), 2;
+
+				l_cat	= l_new;
+				vbk$put32(l_cat + l_last, l_ent.len);
+				memcpy(l_cat + l_last + 4, l_ent.buf, l_ent.len);
+				l_newlen = l_last + 4 + l_ent.len;
+				vbk$tlv_free(&l_ent);
+				}
+
+			if ( !(1 & vbk$wrt_record(&l_wctx, VBK$K_RT_CATALOG, l_cat, l_newlen, l_first ? &l_catloc : NULL)) )
 				return	fprintf(stderr, "catcut: the last CATALOG record cannot be written\n"), 2;
 			}
 
