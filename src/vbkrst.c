@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKRST"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -32,6 +32,20 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
+**		VBK$KEY_UNLOCK), not OPENIN or NOTSAVESET, and the restore stops there
+**		(the later savesets of the command are not read).  No memory to read
+**		its records on (VBK$RD_NEXT STS$K_FATAL, a pipe's TRAILER among them)
+**		is NOMEM and stops it too, and so does no memory for the table of the
+**		FILE records read (VBK$RST_FILE), or to read the catalog for the files
+**		not met (S_VBK$LOST) or for /INCREMENTAL (S_VBK$CATNAMES: was CATCOUNT
+**		and NOTINCR).  Before, the records not reached were named
+**		lost or not in the stream (FILLOST, NOTINSTREAM, UNNAMED), the restore
+**		of 0 files ended with a warning.  S_VBK$DEFER without memory for the
+**		body of an entry lets the entry go (LeakSanitizer) (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		/EXTRACT of a file that is not a regular one: NOTREGULAR (E), the
@@ -250,8 +264,16 @@ static	int	s_vbk$defer	(
 VBK$DEFER *	l_d;
 size_t		l_plen = strlen(a_rst->path);
 
-	if ( !(l_d = malloc(sizeof(*l_d) + l_plen + 1)) || !(l_d->body = malloc(a_rst->filelen ? a_rst->filelen : 1)) )
+	if ( !(l_d = malloc(sizeof(*l_d) + l_plen + 1)) )
 		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+	/* The entry without its body goes too (LeakSanitizer) */
+	if ( !(l_d->body = malloc(a_rst->filelen ? a_rst->filelen : 1)) )
+		{
+		free(l_d);
+
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		}
 
 	memcpy(l_d->path, a_rst->path, l_plen + 1);
 	memcpy(l_d->body, a_rst->file, a_rst->filelen);
@@ -438,16 +460,16 @@ int		l_status;
 			uint32_t	l_new = (l_byte + 1) * 2;
 			uint8_t *	l_p;
 
-			if ( (l_p = realloc(a_rst->seen, l_new)) )
-				{
-				memset(l_p + a_rst->seensz, 0, l_new - a_rst->seensz);
-				a_rst->seen	= l_p;
-				a_rst->seensz	= l_new;
-				}
+			/* Not marked, it would be named lost at the end: the restore stops instead */
+			if ( !(l_p = realloc(a_rst->seen, l_new)) )
+				return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+
+			memset(l_p + a_rst->seensz, 0, l_new - a_rst->seensz);
+			a_rst->seen	= l_p;
+			a_rst->seensz	= l_new;
 			}
 
-		if ( l_byte < a_rst->seensz )
-			a_rst->seen [l_byte] |= (uint8_t) (1 << (l_a->fileno % 8));
+		a_rst->seen [l_byte] |= (uint8_t) (1 << (l_a->fileno % 8));
 		}
 
 	$VBKFAOB(l_name, sizeof(l_name), "!AD", l_a->pathlen, l_a->path);
@@ -891,7 +913,7 @@ const uint8_t *	l_val, *l_body;
 uint64_t	l_count = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
-int		l_kind = 0;
+int		l_kind = 0, l_status = STS$K_SUCCESS;
 char		l_name [VBACKUP$K_SZ_PATH];
 
 	while ( 1 & vbk$tlv_next(a_rctx->summary, a_rctx->sumlen, &l_pos, &l_tag, &l_vlen, &l_val) )
@@ -917,7 +939,7 @@ char		l_name [VBACKUP$K_SZ_PATH];
 	if ( STS$K_SUCCESS != vbk$rd_seek(a_rctx, &l_loc) )
 		return	$VBKMSG(VBACKUP$_NOTINCR, VBK$SPECNAME(a_spec), "its catalog cannot be read");
 
-	while ( (1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) && (l_type != VBK$K_RT_END) )
+	while ( (1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL))) && (l_type != VBK$K_RT_END) )
 		{
 		/* A catalog with a hole in it is an incomplete description too */
 		if ( a_rctx->resync )
@@ -948,6 +970,10 @@ char		l_name [VBACKUP$K_SZ_PATH];
 			l_off	+= 4 + l_elen;
 			}
 		}
+
+	/* No memory to read it on: not an incomplete catalog */
+	if ( l_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
 
 	/* A file the catalog lacks would be removed as gone: a catalog short of NENTRIES refuses it all */
 	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
@@ -1239,7 +1265,11 @@ uint32_t	l_n = 0;
 	return	l_n;
 }
 
-static	void	s_vbk$lost	(
+/*
+**  The files of the catalog the restore did not meet, named (S_VBK$LOSTCAT).
+**  STS$K_FATAL - no memory to read the catalog (NOMEM said): the restore stops.
+*/
+static	int	s_vbk$lost	(
 		VBK$REST *	a_rst,
 		VBK$RCTX *	a_rctx,
 	const	char *		a_spec,
@@ -1259,7 +1289,7 @@ int		l_status, l_hole = 0;
 		if ( a_lossy )
 			$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "it has no catalog");
 
-		return;
+		return	STS$K_SUCCESS;
 		}
 
 	for ( ; 1 & vbk$tlv_next(a_rctx->trailer, a_rctx->trllen, &l_pos, &l_tag, &l_vlen, &l_val); )
@@ -1277,7 +1307,7 @@ int		l_status, l_hole = 0;
 		{
 		$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "its catalog cannot be read");
 
-		return;
+		return	STS$K_SUCCESS;
 		}
 
 	l_hole	= (l_status == STS$K_WARN);
@@ -1293,6 +1323,10 @@ int		l_status, l_hole = 0;
 		l_count	+= s_vbk$lostcat(a_rst, l_body, l_len, a_lossy);
 		}
 
+	/* No memory to read it on: not a damaged catalog */
+	if ( l_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM)), STS$K_FATAL;
+
 	/* A hole in the catalog - before END too, - or its end not reached: some names may be missing */
 	l_hole	|= a_rctx->resync;
 
@@ -1300,6 +1334,8 @@ int		l_status, l_hole = 0;
 		$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), "its catalog is damaged");
 	else if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
 		$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_spec), l_count, l_nent);
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -1419,7 +1455,7 @@ unsigned	l_n = 0;
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- gone through (files may have been reported);
 **	STS$K_ERROR	- it cannot be read, or /INCREMENTAL refuses it;
-**	STS$K_FATAL	- /CONFIRM answered QUIT.
+**	STS$K_FATAL	- /CONFIRM answered QUIT, or no memory (NOMEM said).
 **--
 */
 static	int	s_vbk$restore1	(
@@ -1436,20 +1472,25 @@ const uint8_t *	l_body;
 uint64_t	l_nf = 0, l_nb = 0;
 uint32_t	l_len;
 uint16_t	l_type;
-int		l_status, l_quit = 0, l_lossy = 0, l_end = 0, l_scat = 0, l_shole = 0;
+int		l_status, l_quit = 0, l_lossy = 0, l_end = 0, l_scat = 0, l_shole = 0, l_rdst = STS$K_SUCCESS;
 uint64_t	l_scount = 0, l_nent;
 char **		l_bases = NULL;
 unsigned	l_nbases = 0;
 
+	/* No memory: said, and the restore stops - the next saveset would fare no better */
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, a_spec, vbk$rdevent, (void *) a_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(a_spec)) : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(a_spec), l_rctx.err, strerror(l_rctx.err));
+		{
+		int	l_msg = vbk$openmsg(l_status, a_spec, l_rctx.err);
+
+		return	(l_status == STS$K_FATAL) ? STS$K_FATAL : l_msg;
+		}
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
-	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, a_spec)) )
+	if ( !(1 & (l_status = vbk$key_unlock(a_opts, &l_rctx, a_spec))) )
 		{
 		vbk$rd_close(&l_rctx);
 
-		return	STS$K_ERROR;
+		return	(l_status == STS$K_FATAL) ? STS$K_FATAL : STS$K_ERROR;
 		}
 
 
@@ -1503,7 +1544,7 @@ unsigned	l_nbases = 0;
 	/* The records read ahead, decompressed on all the threads (X01-23) */
 	vbk$rd_batch(&l_rctx);
 
-	while ( 1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		/* Blocks were lost before this record: the file being restored lost data */
 		if ( l_rctx.resync && l_rst->active )
@@ -1547,6 +1588,13 @@ unsigned	l_nbases = 0;
 	if ( l_rst->active )
 		s_vbk$close(l_rst, 0);
 
+	/* No memory to read on: the restore stops - what was not reached is not lost, and not named so */
+	if ( l_rdst == STS$K_FATAL )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		l_quit	= 1;
+		}
+
 	/*
 	**  Every file of the catalog not met in the stream is named: after a
 	**  loss it went with the blocks (FILLOST); without one the stream
@@ -1558,8 +1606,8 @@ unsigned	l_nbases = 0;
 		if ( l_shole || (!l_scat && (l_lossy || l_rctx.nlost || !l_end)) )
 			$VBKMSG(VBACKUP$_UNNAMED, VBK$SPECNAME(a_spec), l_scat ? "its catalog is damaged" : "it has no catalog");
 		}
-	else if ( !l_quit )
-		s_vbk$lost(l_rst, &l_rctx, a_spec, l_lossy || l_rctx.nlost || !l_end);
+	else if ( !l_quit && (STS$K_FATAL == s_vbk$lost(l_rst, &l_rctx, a_spec, l_lossy || l_rctx.nlost || !l_end)) )
+		l_quit	= 1;
 
 	/* Removed before the directories get their modes back: a read-only one would refuse */
 	if ( a_opts->incremental && !l_quit && (STS$K_FATAL == s_vbk$prune(l_rst, &l_names)) )
@@ -1571,10 +1619,16 @@ unsigned	l_nbases = 0;
 	/* A stream knows its TRAILER - NENTRIES too - only at its end: read on past END to it, the catalog that came set against it */
 	if ( !l_quit && l_rctx.isstream && l_scat && !l_shole )
 		{
-		while ( !l_rctx.trailer && (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) )
+		while ( !l_rctx.trailer && (1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL))) )
 			;
 
-		if ( !(1 & vbk$rd_catcount(&l_rctx, l_scount, &l_nent)) )
+		/* No memory for its TRAILER: not a stream cut short */
+		if ( l_rdst == STS$K_FATAL )
+			{
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+			l_quit	= 1;
+			}
+		else if ( !(1 & vbk$rd_catcount(&l_rctx, l_scount, &l_nent)) )
 			$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_spec), l_scount, l_nent);
 		}
 
@@ -1810,8 +1864,7 @@ VBK$XEV		l_xev = {.spec = l_spec};
 		{
 		vbk$hash_free(&l_xev.seen, 0);
 
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec))
-					 : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
+		return	vbk$openmsg(l_status, l_spec, l_rctx.err);
 		}
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */

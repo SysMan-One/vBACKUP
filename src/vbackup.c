@@ -67,6 +67,16 @@
 **		NOTREGULAR alone, and a catalog place in a SOLID that does not hold
 **		the file is CATPLACE (VBKRST) (TheWorks todos of 29-NOV-2026).
 **
+**		In the modules (this one unchanged, X.01-26 not yet released): a
+**		saveset that does not open for want of memory - its SUMMARY, its
+**		TRAILER (of a file, or where a pipe gives it), what the passphrase
+**		opens - is NOMEM on every path (VBKRD, VBK$OPENMSG of VBKMSG,
+**		VBKKEY): /LIST, the restore, /COMPARE, /VERIFY, the image and the
+**		physical restore stop with it, the journal rebuild is not written
+**		(VBKJNL), vbkx and the WCX plugin say so (E_NO_MEMORY); before,
+**		OPENIN, NOTSAVESET or NOTRAILER, and the rebuild recorded 0 files
+**		(TheWorks todo of 29-NOV-2026).
+**
 **		In the modules (this one unchanged, X.01-26 not yet released):
 **		/EXTRACT of a name whose catalog place cannot be reached searches the
 **		record stream (CATPLACE when found there, nothing lost), and one the

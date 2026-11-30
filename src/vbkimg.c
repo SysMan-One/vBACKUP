@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKIMG"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -43,6 +43,11 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
+**		VBK$KEY_UNLOCK), not OPENIN or NOTSAVESET (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		NOTSAVESET, OPENIN, IMGNOTIMG and IMGUNSUPP name a pipe as the other
@@ -590,7 +595,7 @@ const char *	l_spec = a_opts->input [0];
 int		l_image = 0, l_status, l_fd;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec)) : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
+		return	vbk$openmsg(l_status, l_spec, l_rctx.err);
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )

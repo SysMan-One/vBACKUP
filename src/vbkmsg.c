@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKMSG"
-#define	__IDENT__	"X.01-26ECO03"
-#define	__REV__		"1.26.3"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -19,6 +19,11 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		VBK$OPENMSG: a saveset that VBK$RD_OPEN did not open said one way for
+**		every reader - NOTSAVESET, NOMEM (no memory: before, OPENIN or
+**		NOTSAVESET) or OPENIN (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO03	29-NOV-2026	RRL
 **		VBK$SPECNAME, VBK$STDIN_NAMED: the name of the standard input in a
@@ -316,6 +321,27 @@ const char *	vbk$specname	(
 			)
 {
 	return	strcmp(a_spec, "-") ? a_spec : s_stdinname;
+}
+
+/*
+**  A saveset that VBK$RD_OPEN did not open, said: by its
+**  status - STS$K_WARN not a saveset (NOTSAVESET), STS$K_FATAL no memory
+**  (NOMEM), any other that it cannot be read (OPENIN, with the errno).
+**  Returns the condition signalled.
+*/
+int	vbk$openmsg	(
+		int		a_status,
+	const	char *		a_spec,
+		int		a_err
+			)
+{
+	if ( a_status == STS$K_WARN )
+		return	$VBKMSG(VBACKUP$_NOTSAVESET, vbk$specname(a_spec));
+
+	if ( a_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+	return	$VBKMSG(VBACKUP$_OPENIN, vbk$specname(a_spec), a_err, strerror(a_err));
 }
 
 /*

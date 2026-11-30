@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKPHY"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -41,6 +41,11 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
+**		VBK$KEY_UNLOCK), not OPENIN or NOTSAVESET (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		NOTSAVESET, OPENIN and PHYSNOTPHYS of a saveset name a pipe as the
@@ -526,7 +531,7 @@ uint16_t	l_type, l_tag;
 int		l_phys = 0, l_isdev = 0, l_fd = -1, l_damaged = 0, l_status, l_fend = 0, l_hascrc = 0;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
-		return	(l_status == STS$K_WARN) ? $VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec)) : $VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
+		return	vbk$openmsg(l_status, l_spec, l_rctx.err);
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )

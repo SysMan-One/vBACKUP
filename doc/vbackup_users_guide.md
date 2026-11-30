@@ -4041,6 +4041,20 @@ item of the journal of `/RECORD`, after the saveset is complete: JNLERR
 follows and the journal is not written. A compression that has no memory
 for its work stores that record as it is; the save goes on.
 
+Short while a saveset is opened - by `/LIST`, a restore, `/EXTRACT`,
+`/COMPARE`, `/VERIFY`, the journal rebuild (`/RECORD` of a saveset), an
+`/IMAGE` or `/PHYSICAL` restore, of a file or a pipe alike, for its
+SUMMARY, its TRAILER or what the passphrase opens: NOMEM says it, not
+OPENIN, NOTSAVESET or NOTRAILER (before X.01-26 those, and the rebuild
+recorded 0 files). The operation stops there, and so do `/LIST`, a restore,
+`/COMPARE`, `/VERIFY` and the rebuild short of memory later, while they
+read the saveset (a pipe gives its TRAILER at its end): a restore restores
+no further saveset of the command and does not name the files it did not
+reach lost (FILLOST, NOTINSTREAM, UNNAMED), `/COMPARE` does not name them
+missing, the journal rebuild ends with JNLERR and writes no journal. Of a
+saveset that does not open for want of memory vbkx says "cannot be read for
+want of memory", the WCX plugin returns E_NO_MEMORY.
+
 **User Action:** Free memory, or raise the limits of the process, and repeat
 the operation.
 
@@ -4180,6 +4194,8 @@ X01-21 or later without `/NOSOLID` (see `/SOLID`); before X01-14, of one
 of version 2 (`/PARITY=2` or more). With *node*`::`*file* the file is
 *node*`::`*file* (`-` before X.01-26): VBACKUP there sent nothing, or not a
 saveset, and its messages above say why. From a pipe it is `(standard input)`.
+A saveset without memory for its SUMMARY is NOMEM, not NOTSAVESET (before
+X.01-26, NOTSAVESET).
 
 **User Action:** Give the first volume of one saveset. For a saveset of
 version 3 or 2, use VBACKUP X01-21 or later; for an older reader, save
@@ -4211,7 +4227,9 @@ name is too long (errno 36). When the input of a command does not exist
 and no output is given, OPENIN reports it with errno 2. A base of a save or
 a copy whose absolute name cannot be found (the current directory was
 removed, the name is too long) stops the operation: a save ends with
-FATALSAVE, since the journal keys the files by that name.
+FATALSAVE, since the journal keys the files by that name. A saveset that
+cannot be opened for want of memory is NOMEM instead (before X.01-26,
+OPENIN with errno 12).
 
 **User Action:** Check the name and the permissions.
 

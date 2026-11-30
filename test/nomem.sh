@@ -13,6 +13,13 @@
 #			compression (/SOLID and /NOSOLID), a wildcard, an
 #			encrypted one (its sealer threads), /RECORD (the journal
 #			whole or not written) and /PHYSICAL of an image file.
+#			And a saveset read: every N of /LIST, a restore,
+#			/COMPARE and the journal rebuild (/RECORD of a saveset),
+#			of a file and of a pipe, plain and encrypted, a restore
+#			/INCREMENTAL, and a pipe of small groups whose TRAILER
+#			comes inside a CATALOG record - the
+#			opening of the saveset (VBK$RD_OPEN, the passphrase) and
+#			the reading of it.
 #
 #	DESCRIPTION:	For every N at which a failure was injected:
 #			- completion code 0: the saveset is complete (no
@@ -23,6 +30,20 @@
 #			A saveset that looks complete after a failed save is
 #			the fault this test is for: a later restore would take
 #			it for the whole tree.
+#
+#			A saveset read, for every N at which a failure was
+#			injected (PROBE_READ):
+#			- completion code 0: the work is whole - the listing
+#			  has every file, the restore gives the tree, the
+#			  comparison finds no difference, the journal has
+#			  every file - and no W, E or F message of VBACKUP;
+#			- else: the code is 2, and NOMEM says why - or the
+#			  command line was not parsed (CLI_RTNS, no message of
+#			  VBACKUP); never a condition that would put it on the
+#			  saveset (OPENIN, NOTSAVESET, NOTRAILER, NOCATALOG,
+#			  BLKLOST, FILLOST, NOTINSTREAM, UNNAMED, CATCOUNT,
+#			  COMPARERR, BADTAG, WRONGKEY), and a rebuild writes no
+#			  journal (nor says RECORDED).
 #
 #			VBACKUP names the image, NOMEM the shim, SCRATCH a
 #			directory the script may fill and remove.  In a build
@@ -39,6 +60,13 @@
 #	CREATION DATE:	29-NOV-2026
 #
 #	MODIFICATION HISTORY:
+#
+#		29-NOV-2026	RRL	X-03 : PROBE_READ: the opening and reading of a saveset -
+#						/LIST, a restore, /COMPARE, the journal rebuild, of
+#						a file and of a pipe, /INCREMENTAL, small groups
+#						(TheWorks todo of 29-NOV-2026:
+#						a memory failure at the open was OPENIN, NOTSAVESET
+#						or NOTRAILER, and "RECORDED, Files: 0").
 #
 #		29-NOV-2026	RRL	X-02 : /RECORD and /PHYSICAL (an image file) probed too
 #						(TheWorks todo of 29-NOV-2026).
@@ -204,6 +232,115 @@ probe_record () {
 	echo "%VBACKUP-I-NOMEM, $l_name /$l_mode: $l_hits failures injected, $l_fatal savesets left incomplete, $l_jnl journals not written"
 }
 
+#
+#	A saveset read, every N from 1 to a little past the allocations of a
+#	good run: PROBE_READ <name> <mode> <op> <input>.  <op> - list,
+#	restore, compare or rebuild; <input> - "file" (rd.bck by its name)
+#	or "pipe" (rd.bck through the standard input).  The saveset is made
+#	once (MKREAD), of a small tree: few allocations, a quick sweep.
+#
+read_run () {
+	l_env=$1
+
+	rm -rf rout r.jnl r.jnl.tmp
+
+	case $l_op in
+		list)	l_args="/LIST" ;;
+		restore) l_args="rout" ;;
+		increstore) l_args="rout /INCREMENTAL" ;;
+		compare) l_args="/COMPARE" ;;
+		rebuild) l_args="/RECORD /JOURNAL=$S/r.jnl" ;;
+	esac
+
+	if [ $l_in = pipe ]; then
+		cat rd.bck | env $l_env LD_PRELOAD=$SHIM $VB - $l_args > rp.log 2>&1
+	else	env $l_env LD_PRELOAD=$SHIM $VB rd.bck $l_args > rp.log 2>&1
+	fi
+}
+
+# The work of a run that completed is whole: $1 - what the good run said of it (the listing's total, RECORDED)
+read_whole () {
+	case $l_op in
+		list)	grep -q "$1" rp.log ;;
+		restore|increstore) diff -r --no-dereference $l_tree rout/$l_tree > /dev/null ;;
+		compare) grep -q "CMPSUMM, Files: $l_nfiles, Differences: 0" rp.log ;;
+		rebuild) grep -q "$1" rp.log && [ -s r.jnl ] ;;
+	esac
+}
+
+MISLEAD='-(OPENIN|NOTSAVESET|NOTRAILER|NOCATALOG|BLKLOST|FILLOST|NOTINSTREAM|UNNAMED|CATCOUNT|COMPARERR|BADTAG|WRONGKEY|RECORDED),'
+
+probe_read () {
+	l_name=$1 l_mode=$2 l_op=$3 l_in=$4
+
+	rm -f cnt
+	read_run "NOMEM_COUNT=$S/cnt"
+	l_rc=$?
+	case $l_op in
+		list)	l_good=$(grep -o 'Total of [0-9]* files, [0-9]* bytes' rp.log) ;;
+		rebuild) l_good=$(grep -o 'RECORDED, Files: [0-9]*,' rp.log) ;;
+		*)	l_good=x ;;
+	esac
+	check '[ $l_rc = 0 ] && [ -n "$l_good" ] && read_whole "$l_good"' "$l_name: the run without a failure: status $l_rc, $(grep -- '-[EFW]-' rp.log | head -2)"
+
+	l_max=$(( $(cat cnt 2>/dev/null || echo 0) + 20 ))
+	l_bad="" l_hits=0 l_nomem=0
+
+	for N in $(seq 1 $l_max); do
+		rm -f hit
+
+		if [ $l_mode = from ]; then
+			read_run "NOMEM_AT=$N NOMEM_FROM=1 NOMEM_HIT=$S/hit"
+		else	read_run "NOMEM_AT=$N NOMEM_HIT=$S/hit"
+		fi
+
+		l_rc=$?
+		[ -f hit ] || continue
+		grep -q 'Sanitizer: CHECK failed' rp.log && continue
+		l_hits=$((l_hits + 1))
+
+		if [ $l_rc = 0 ]; then
+			if grep -q -E -- '%VBACKUP-[WEF]-' rp.log || ! read_whole "$l_good"; then
+				l_bad="$l_bad N=$N:success-but-not-whole($(grep -o -E -- '-[WEF]-[A-Z_]+' rp.log | sort -u | tr '\n' ' '))"
+			fi
+		elif [ $l_rc != 2 ]; then
+			l_bad="$l_bad N=$N:status-$l_rc"
+		elif grep -q -E -- "$MISLEAD" rp.log; then
+			l_bad="$l_bad N=$N:misleading($(grep -o -E -- "$MISLEAD" rp.log | sort -u | tr '\n' ' '))"
+		elif [ $l_op = rebuild ] && [ -e r.jnl ]; then
+			l_bad="$l_bad N=$N:failed-but-journal-written"
+		elif grep -q -- '%VBACKUP-F-NOMEM,' rp.log; then
+			l_nomem=$((l_nomem + 1))
+		elif grep -q -E -- '%VBACKUP-' rp.log || ! grep -q -- '%CLI_RTNS-' rp.log; then
+			# Not the command line before anything of VBACKUP: a failure not said for what it is
+			l_bad="$l_bad N=$N:failed-without-NOMEM($(grep -o -E -- '-[WEF]-[A-Z_]+' rp.log | sort -u | tr '\n' ' '))"
+		fi
+	done
+
+	check '[ $l_hits -gt 0 ] && [ $l_nomem -gt 0 ] && [ -z "$l_bad" ]' "$l_name /$l_mode: $l_hits failures injected, $l_nomem NOMEM, wrong:$(echo $l_bad | cut -c1-400)"
+	echo "%VBACKUP-I-NOMEM, $l_name /$l_mode: $l_hits failures injected, $l_nomem said NOMEM"
+}
+
+# The saveset to read: a small tree (6 files), its twin encrypted; L_TREE and L_NFILES say which
+mkread () {
+	l_tree=rsrc l_nfiles=6
+	mkdir -p rsrc/d
+	for i in 1 2 3 4; do head -c $((i * 3000)) /dev/urandom > rsrc/d/f$i; done
+	$VB rsrc rd.bck /REPLACE "$@" > mk.log 2>&1 || bail "the saveset to read is not made: $(cat mk.log)"
+}
+
+#
+#	A saveset of small blocks and groups whose catalog spans them: the
+#	TRAILER of a pipe comes in the group that ends a CATALOG record - its
+#	failure is met in the middle of a record body (S_VBK$RAW)
+#
+mkgroups () {
+	l_tree=gsrc l_nfiles=62
+	mkdir -p gsrc/d
+	for i in $(seq 1 60); do echo "file $i" > gsrc/d/a_rather_long_file_name_to_make_the_catalog_span_blocks_$i; done
+	$VB gsrc rd.bck /REPLACE /BLOCK_SIZE=8192 /GROUP_SIZE=2 > mk.log 2>&1 || bail "the saveset of small groups is not made: $(cat mk.log)"
+}
+
 SAME='diff -r --no-dereference src out/src > /dev/null'
 WILD='[ "$(ls out/d1 | wc -l)" = 11 ] && cmp -s src/d1/f10 out/d1/f10 && cmp -s src/d1/f19 out/d1/f19'
 
@@ -226,5 +363,31 @@ for M in once from; do
 	# /PHYSICAL of an image file: no device needed; restored plainly it is the file again
 	probe physical $M phys.img 'cmp -s phys.img out/phys.img' /PHYSICAL
 done
+
+mkread
+for M in once from; do
+	for O in list restore compare rebuild; do
+		for I in file pipe; do
+			probe_read "read $O $I" $M $O $I
+		done
+	done
+done
+probe_read "read increstore file" once increstore file
+
+# Small groups: the TRAILER of a pipe met inside a CATALOG record
+mkgroups
+for O in restore compare rebuild; do
+	probe_read "read groups $O pipe" once $O pipe
+done
+
+# Encrypted: the passphrase opens the TRAILER and the SUMMARY of the stream (VBK$RD_SETKEY)
+export VBACKUP_KEY_FILE=$S/key VBACKUP_KDFITER=1000
+mkread /ENCRYPT
+for O in list restore rebuild; do
+	for I in file pipe; do
+		probe_read "read encrypted $O $I" once $O $I
+	done
+done
+unset VBACKUP_KEY_FILE VBACKUP_KDFITER
 
 tap_end

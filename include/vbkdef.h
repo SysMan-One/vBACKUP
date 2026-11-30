@@ -6,11 +6,11 @@
 #endif
 
 #ifndef	__IDENT__
-#define	__IDENT__	"X.01-26ECO04"
+#define	__IDENT__	"X.01-26ECO05"
 #endif
 
 #ifndef	__REV__
-#define	__REV__		"1.26.4"
+#define	__REV__		"1.26.5"
 #endif
 
 /*
@@ -30,6 +30,10 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO05	29-NOV-2026	RRL
+**		VBK$OPENMSG: what a saveset not opened is said to be - NOTSAVESET,
+**		NOMEM or OPENIN (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO04	29-NOV-2026	RRL
 **		VBK$SPECNAME is VBK$SPECNAME() of vbkmsg.c: the standard input is named
@@ -638,6 +642,7 @@ uint32_t vbk$numw	(uint32_t a_w, uint64_t a_v);
 int	vbk$errors	(void);
 const char *	vbk$specname	(const char *a_spec);
 void	vbk$stdin_named	(const char *a_name);
+int	vbk$openmsg	(int a_status, const char *a_spec, int a_err);
 int	vbk$strcpy	(size_t a_bufsz, char *a_buf, const char *a_src);
 int	vbk$upcase	(size_t a_len, const char *a_src, char *a_dst);
 int	vbk$cvttim	(const char *a_str, fao_time_t *a_time);

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKLST"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -23,6 +23,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory says NOMEM (VBK$OPENMSG,
+**		VBK$KEY_UNLOCK), not OPENIN or NOTSAVESET.  No memory to read its
+**		catalog or its records on (VBK$RD_NEXT STS$K_FATAL), or to keep a FILE
+**		record, is NOMEM, and /LIST fails; before, the listing ended there with
+**		success (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		OPENIN, NOTSAVESET and NOCATALOG name a pipe as the other messages
@@ -346,6 +353,7 @@ uint64_t	l_count = 0, l_nent;
 uint32_t	l_pos = 0, l_vlen, l_len;
 uint16_t	l_tag, l_type;
 const uint8_t *	l_val, *l_body;
+int		l_status;
 
 	while ( 1 & vbk$tlv_next(a_rctx->trailer, a_rctx->trllen, &l_pos, &l_tag, &l_vlen, &l_val) )
 		{
@@ -360,7 +368,7 @@ const uint8_t *	l_val, *l_body;
 	if ( !(1 & vbk$rd_seek(a_rctx, &l_loc)) )
 		return	STS$K_WARN;
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( l_type == VBK$K_RT_END )
 			break;
@@ -384,6 +392,10 @@ const uint8_t *	l_val, *l_body;
 			}
 		}
 
+	/* No memory to read on: the listing is short for that, not for the catalog */
+	if ( l_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
 	/* Fewer entries than the TRAILER counts: the listing is short, and that is said */
 	if ( !(1 & vbk$rd_catcount(a_rctx, l_count, &l_nent)) )
 		return	$VBKMSG(VBACKUP$_CATCOUNT, VBK$SPECNAME(a_lst->opts->input [0]), l_count, l_nent);
@@ -406,11 +418,11 @@ uint8_t *	l_file = NULL;
 uint32_t	l_len, l_flen = 0, l_pos, l_vlen;
 uint16_t	l_type, l_tag;
 const uint8_t *	l_body, *l_val;
-int		l_have = 0;
+int		l_have = 0, l_status;
 
 	vbk$rd_rewind(a_rctx);
 
-	while ( 1 & vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL) )
+	while ( 1 & (l_status = vbk$rd_next(a_rctx, &l_type, &l_body, &l_len, NULL)) )
 		{
 		if ( a_rctx->resync )
 			l_have	= 0;
@@ -420,7 +432,10 @@ int		l_have = 0;
 			uint8_t *	l_p;
 
 			if ( !(l_p = realloc(l_file, l_len ? l_len : 1)) )
+				{
+				l_status = STS$K_FATAL;
 				break;
+				}
 
 			l_file	= l_p;
 			memcpy(l_file, l_body, l_len);
@@ -447,6 +462,10 @@ int		l_have = 0;
 		}
 
 	free(l_file);
+
+	/* No memory to read on, or to keep a FILE record: the listing is short, and that is said */
+	if ( l_status == STS$K_FATAL )
+		return	$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
 
 	return	STS$K_SUCCESS;
 }
@@ -478,12 +497,7 @@ const char *	l_spec = a_opts->input [0];
 int		l_status;
 
 	if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
-		{
-		if ( l_status == STS$K_WARN )
-			return	$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec));
-
-		return	$VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
-		}
+		return	vbk$openmsg(l_status, l_spec, l_rctx.err);
 
 	/* Encrypted: the passphrase first - nothing of it can be read before */
 	if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )

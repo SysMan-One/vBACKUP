@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKWCX"
-#define	__IDENT__	"X01-21"
-#define	__REV__		"1.21.0"
+#define	__IDENT__	"X.01-26"
+#define	__REV__		"1.26.0"
 
 /*
 **++
@@ -107,6 +107,13 @@
 **  CREATION DATE:  4-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26		29-NOV-2026	RRL
+**		No memory while an archive is opened - to read the key file, for the
+**		TRAILER or the SUMMARY opened with the passphrase (VBK$RD_SETKEY), for
+**		a volume asked for (VBK$RD_ADDVOL) - is E_NO_MEMORY; before, E_EOPEN,
+**		or the archive opened without its TRAILER or the volume (TheWorks todo
+**		of 29-NOV-2026).
 **
 **	X01-21		 7-OCT-2026	RRL
 **		Version 3: the SOLID records opened by the reader; a file whose place
@@ -712,8 +719,9 @@ int		l_status, l_hole;
 **  more, which the user refuses.  A volume refused is reported as VBKX
 **  does: a file with records there fails with E_BAD_DATA; without the
 **  TRAILER the stream is read, and the listing ends with E_BAD_DATA.
+**  STS$K_FATAL - no memory to take a volume in: the archive is given up.
 */
-static	void	s_vbkw$volumes	(
+static	int	s_vbkw$volumes	(
 		VBKW$ARC *	a_arc
 			)
 {
@@ -722,9 +730,10 @@ char		l_spec [VBK$K_SZ_SPEC];
 WCX$WCHAR	l_w [WCX$K_NAMEW];
 char		l_a [WCX$K_NAMEW];
 uint32_t	l_last = l_r->nvols + (l_r->trailer ? 0 : 1);
+int		l_status;
 
 	if ( !a_arc->cvpw && !a_arc->cvp )
-		return;
+		return	STS$K_SUCCESS;
 
 	for ( uint32_t v = 2; (v <= l_last) && (v <= VBK$K_MAXVOL); v++ )
 		{
@@ -755,10 +764,15 @@ uint32_t	l_last = l_r->nvols + (l_r->trailer ? 0 : 1);
 			s_vbkw$tonarrow(l_w, l_spec, sizeof(l_spec));
 			}
 
+		if ( STS$K_FATAL == (l_status = vbk$rd_addvol(l_r, v, l_spec)) )
+			return	STS$K_FATAL;
+
 		/* Taken in, and still no TRAILER: the next one is wanted too */
-		if ( (1 & vbk$rd_addvol(l_r, v, l_spec)) && (v == l_last) && !l_r->trailer )
+		if ( (1 & l_status) && (v == l_last) && !l_r->trailer )
 			l_last++;
 		}
+
+	return	STS$K_SUCCESS;
 }
 
 
@@ -766,9 +780,11 @@ uint32_t	l_last = l_r->nvols + (l_r->trailer ? 0 : 1);
 /*
 **  The passphrase of an encrypted saveset: the first line of the file
 **  VBACKUP_KEY_FILE names (on Linux one only its owner may read).
-**  Returns STS$K_SUCCESS / STS$K_WARN (opened, the TRAILER fails) from
-**  VBK$RD_SETKEY, STS$K_ERROR - the passphrase is wrong, STS$K_FATAL -
-**  there is none to be had.
+**  Returns the result of the WCX interface: 0 - opened (its TRAILER may
+**  fail: read without a catalog), E_BAD_ARCHIVE - the passphrase is wrong,
+**  E_NO_MEMORY - no memory to read the key file, or the passphrase is
+**  right, but no memory for what it opens (VBK$RD_SETKEY), E_EOPEN - there
+**  is none to be had.
 */
 static	int	s_vbkw$unlock	(
 		VBK$RCTX *	a_rctx
@@ -781,8 +797,11 @@ int		l_c, l_status;
 #ifdef	_WIN32
 const WCHAR *	l_wkf = _wgetenv(L"VBACKUP_KEY_FILE");
 
-	if ( !l_wkf || !*l_wkf || !(l_fp = _wfopen(l_wkf, L"rb")) )
-		return	STS$K_FATAL;
+	if ( !l_wkf || !*l_wkf )
+		return	WCX$K_E_EOPEN;
+
+	if ( !(l_fp = _wfopen(l_wkf, L"rb")) )
+		return	(errno == ENOMEM) ? WCX$K_E_NO_MEMORY : WCX$K_E_EOPEN;
 
 	(void) l_kf;
 #else
@@ -790,18 +809,18 @@ const char *	l_env = getenv("VBACKUP_KEY_FILE");
 struct stat	l_st;
 
 	if ( !l_env || !*l_env )
-		return	STS$K_FATAL;
+		return	WCX$K_E_EOPEN;
 
 	snprintf(l_kf, sizeof(l_kf), "%s", l_env);
 
 	if ( !(l_fp = fopen(l_kf, "rb")) )
-		return	STS$K_FATAL;
+		return	(errno == ENOMEM) ? WCX$K_E_NO_MEMORY : WCX$K_E_EOPEN;
 
 	if ( fstat(fileno(l_fp), &l_st) || !S_ISREG(l_st.st_mode) || (l_st.st_mode & (S_IRWXG | S_IRWXO)) )
 		{
 		fclose(l_fp);
 
-		return	STS$K_FATAL;
+		return	WCX$K_E_EOPEN;
 		}
 #endif
 	while ( ((l_c = fgetc(l_fp)) != EOF) && (l_c != '\n') )
@@ -813,10 +832,17 @@ struct stat	l_st;
 	if ( l_n && (l_n < sizeof(l_pass)) && (l_pass [l_n - 1] == '\r') )
 		l_n--;
 
-	l_status = (l_n && (l_n <= VBK$K_PASSMAX)) ? vbk$rd_setkey(a_rctx, l_pass, l_n) : STS$K_FATAL;
+	if ( !l_n || (l_n > VBK$K_PASSMAX) )
+		{
+		vbk$crp_wipe(l_pass, sizeof(l_pass));
+
+		return	WCX$K_E_EOPEN;
+		}
+
+	l_status = vbk$rd_setkey(a_rctx, l_pass, l_n);
 	vbk$crp_wipe(l_pass, sizeof(l_pass));
 
-	return	l_status;
+	return	(l_status == STS$K_ERROR) ? WCX$K_E_BAD_ARCHIVE : (l_status == STS$K_FATAL) ? WCX$K_E_NO_MEMORY : 0;
 }
 
 
@@ -856,9 +882,9 @@ int		l_status;
 		}
 
 	/* Encrypted (format.md 6.10): the passphrase from the key file of VBACKUP_KEY_FILE - the API has no way to ask for one */
-	if ( l_arc->rctx.crypt && (STS$K_SUCCESS != (l_status = s_vbkw$unlock(&l_arc->rctx))) && (l_status != STS$K_WARN) )
+	if ( l_arc->rctx.crypt && (l_status = s_vbkw$unlock(&l_arc->rctx)) )
 		{
-		*a_result = (l_status == STS$K_ERROR) ? WCX$K_E_BAD_ARCHIVE : WCX$K_E_EOPEN;
+		*a_result = l_status;
 		vbk$rd_close(&l_arc->rctx);
 		free(l_arc->zbuf);
 		free(l_arc);
@@ -872,7 +898,15 @@ int		l_status;
 	l_arc->pdpw	= s_pdpw;
 	l_arc->cur	= -1;
 
-	s_vbkw$volumes(l_arc);
+	if ( STS$K_FATAL == s_vbkw$volumes(l_arc) )
+		{
+		*a_result = WCX$K_E_NO_MEMORY;
+		vbk$rd_close(&l_arc->rctx);
+		free(l_arc->zbuf);
+		free(l_arc);
+
+		return	NULL;
+		}
 
 	l_arc->catalog	= s_vbkw$catalog(l_arc);
 

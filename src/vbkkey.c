@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKKEY"
-#define	__IDENT__	"X.01-26ECO01"
-#define	__REV__		"1.26.1"
+#define	__IDENT__	"X.01-26ECO02"
+#define	__REV__		"1.26.2"
 
 /*
 **++
@@ -32,6 +32,12 @@
 **  CREATION DATE:  5-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO02	29-NOV-2026	RRL
+**		VBK$KEY_UNLOCK: no memory for the TRAILER or the SUMMARY of the saveset
+**		opened with the passphrase (VBK$RD_SETKEY) is NOMEM, STS$K_FATAL; before,
+**		BADTAG or the short SUMMARY kept, and the saveset read on (TheWorks todo
+**		of 29-NOV-2026).
 **
 **	X.01-26ECO01	29-NOV-2026	RRL
 **		VBK$KEY_UNLOCK: the prompt, NOKEY and WRONGKEY name a pipe as the
@@ -427,7 +433,8 @@ int64_t		l_n;
 **  RETURN VALUE:
 **	STS$K_SUCCESS	- it can be read;
 **	STS$K_WARN	- it can, sequentially only: its TRAILER fails;
-**	STS$K_ERROR	- it cannot, reported.
+**	STS$K_ERROR	- it cannot, reported;
+**	STS$K_FATAL	- no memory, reported (NOMEM).
 **--
 */
 int	vbk$key_unlock	(
@@ -453,6 +460,14 @@ int		l_status;
 		vbk$key_wipe();
 
 		return	$VBKMSG(VBACKUP$_WRONGKEY, l_name);
+		}
+
+	/* The passphrase is right, but no memory for what it opens: the saveset is not to be read without it */
+	if ( l_status == STS$K_FATAL )
+		{
+		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
+		return	STS$K_FATAL;
 		}
 
 	/* The passphrase is right, the ETRAILER is not (BLKFORGED said it): read as a saveset without a catalog */

@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKX"
-#define	__IDENT__	"X.01-26ECO03"
-#define	__REV__		"1.26.3"
+#define	__IDENT__	"X.01-26ECO04"
+#define	__REV__		"1.26.4"
 
 /*
 **++
@@ -87,6 +87,12 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO04	29-NOV-2026	RRL
+**		A saveset that does not open for want of memory - VBK$RD_OPEN, or
+**		VBK$RD_SETKEY with the right passphrase - is said so ("cannot be read
+**		for want of memory"), status 2; before, "cannot be opened" or "is not a
+**		saveset" (TheWorks todo of 29-NOV-2026).
 **
 **	X.01-26ECO03	29-NOV-2026	RRL
 **		A saveset read from the standard input ("-") is named "(standard
@@ -2741,6 +2747,8 @@ const char *	l_keyfile = NULL;
 		{
 		if ( l_status == STS$K_WARN )
 			s_vbkx$msg("File: %s - is not a saveset", s_name);
+		else if ( l_status == STS$K_FATAL )
+			s_vbkx$msg("File: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
 		else	s_vbkx$msg("File: %s, errno: %d - cannot be opened (%s)", s_name, l_rctx.err ? l_rctx.err : errno, strerror(l_rctx.err ? l_rctx.err : errno));
 
 		free(l_names);
@@ -2762,8 +2770,10 @@ const char *	l_keyfile = NULL;
 
 		if ( (l_plen > 0) && (l_status == STS$K_ERROR) )
 			s_vbkx$msg("Saveset: %s - the passphrase does not open it", s_name);
+		else if ( l_status == STS$K_FATAL )
+			s_vbkx$msg("Saveset: %s, errno: %d - cannot be read for want of memory (%s)", s_name, ENOMEM, strerror(ENOMEM));
 
-		if ( l_status == STS$K_ERROR )
+		if ( (l_status == STS$K_ERROR) || (l_status == STS$K_FATAL) )
 			{
 			vbk$rd_close(&l_rctx);
 			free(l_names);

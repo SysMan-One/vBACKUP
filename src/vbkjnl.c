@@ -1,6 +1,6 @@
 #define	__MODULE__	"VBKJNL"
-#define	__IDENT__	"X.01-26ECO02"
-#define	__REV__		"1.26.2"
+#define	__IDENT__	"X.01-26ECO03"
+#define	__REV__		"1.26.3"
 
 /*
 **++
@@ -29,6 +29,13 @@
 **  CREATION DATE:  3-OCT-2026
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-26ECO03	29-NOV-2026	RRL
+**		VBK$JNL_REBUILD: no memory to open a saveset (VBK$RD_OPEN, the
+**		passphrase) or to read its catalog stops the rebuild with NOMEM, the
+**		journal not written; before, OPENIN, NOTSAVESET or NOTRAILER (W), the
+**		saveset passed over, and "RECORDED, Files: 0" (TheWorks todo of
+**		29-NOV-2026).
 **
 **	X.01-26ECO02	29-NOV-2026	RRL
 **		VBK$JNL_REBUILD from a pipe: its catalog is kept as it comes and
@@ -868,7 +875,7 @@ int	vbk$jnl_rebuild	(
 {
 VBK$JNL		l_jnl = {0};
 uint64_t	l_nrec = 0;
-int		l_ok = 1;
+int		l_ok = 1, l_said = 0;
 
 	if ( !(1 & vbk$jnl_open(&l_jnl, a_opts->jnlspec, 1)) )
 		return	STS$K_ERROR;
@@ -887,21 +894,33 @@ int		l_ok = 1;
 		uint64_t	l_count = 0, l_nent;
 		uint32_t	l_len, l_pos = 0, l_vlen, l_nbase = 0, l_bare = 0, l_scatlen = 0, l_scatsz = 0;
 		uint16_t	l_type, l_tag;
-		int		l_status;
+		int		l_status, l_rdst = STS$K_SUCCESS;
 
+		/* No memory: not a saveset passed over - the rebuild stops, NOMEM below */
 		if ( !(1 & (l_status = vbk$rd_open(&l_rctx, l_spec, vbk$rdevent, (void *) l_spec))) )
 			{
-			if ( l_status == STS$K_WARN )
-				$VBKMSG(VBACKUP$_NOTSAVESET, VBK$SPECNAME(l_spec));
-			else	$VBKMSG(VBACKUP$_OPENIN, VBK$SPECNAME(l_spec), l_rctx.err, strerror(l_rctx.err));
+			if ( l_status == STS$K_FATAL )
+				{
+				l_ok	= 0;
+				break;
+				}
+
+			vbk$openmsg(l_status, l_spec, l_rctx.err);
 
 			continue;
 			}
 
-		/* Encrypted: the passphrase first - nothing of it can be read before */
-		if ( !(1 & vbk$key_unlock(a_opts, &l_rctx, l_spec)) )
+		/* Encrypted: the passphrase first - nothing of it can be read before; no memory for it is said (NOMEM) there */
+		if ( !(1 & (l_status = vbk$key_unlock(a_opts, &l_rctx, l_spec))) )
 			{
 			vbk$rd_close(&l_rctx);
+
+			if ( l_status == STS$K_FATAL )
+				{
+				l_ok	= 0;
+				l_said	= 1;
+				break;
+				}
 
 			continue;
 			}
@@ -916,7 +935,7 @@ int		l_ok = 1;
 		**  taken when its block is read): the catalog is read up to END all
 		**  the same.
 		*/
-		while ( l_rctx.isstream && l_ok && (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) && (l_type != VBK$K_RT_END) )
+		while ( l_rctx.isstream && l_ok && (1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL))) && (l_type != VBK$K_RT_END) )
 			{
 			if ( l_type != VBK$K_RT_CATALOG )
 				continue;
@@ -947,16 +966,19 @@ int		l_ok = 1;
 			l_scatlen += 4 + l_len;
 			}
 
+		/* Past END, on to the TRAILER; no memory on the way is not a saveset cut short */
+		while ( l_ok && (l_rdst != STS$K_FATAL) && l_rctx.isstream && !l_rctx.trailer && (1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL))) )
+			;
+
+		if ( l_rdst == STS$K_FATAL )
+			l_ok	= 0;
+
 		if ( !l_ok )
 			{
 			free(l_scat);
 			vbk$rd_close(&l_rctx);
 			break;
 			}
-
-		/* Past END, on to the TRAILER */
-		while ( l_rctx.isstream && !l_rctx.trailer && (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) )
-			;
 
 		if ( !l_rctx.trailer )
 			{
@@ -1020,7 +1042,8 @@ int		l_ok = 1;
 				l_ok	&= s_vbk$jnl_cat(&l_jnl, l_scat + l_at + 4, l_len, l_base, l_nbase, &l_created, l_rctx.ssuuid, &l_nrec, &l_bare);
 				}
 		else if ( l_ok && (1 & vbk$rd_seek(&l_rctx, &l_loc)) )
-			while ( l_ok && (1 & vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL)) && (l_type != VBK$K_RT_END) )
+			{
+			while ( l_ok && (1 & (l_rdst = vbk$rd_next(&l_rctx, &l_type, &l_body, &l_len, NULL))) && (l_type != VBK$K_RT_END) )
 				{
 				if ( l_type != VBK$K_RT_CATALOG )
 					continue;
@@ -1028,6 +1051,10 @@ int		l_ok = 1;
 				l_count	+= vbk$cat_count(l_body, l_len);
 				l_ok	&= s_vbk$jnl_cat(&l_jnl, l_body, l_len, l_base, l_nbase, &l_created, l_rctx.ssuuid, &l_nrec, &l_bare);
 				}
+
+			if ( l_rdst == STS$K_FATAL )
+				l_ok	= 0;
+			}
 
 		free(l_scat);
 
@@ -1050,7 +1077,9 @@ int		l_ok = 1;
 	/* Short of memory on the way: the journal is not written short - the old one stands */
 	if ( !l_ok )
 		{
-		$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+		if ( !l_said )
+			$VBKMSG(VBACKUP$_NOMEM, ENOMEM, strerror(ENOMEM));
+
 		l_ok	= $VBKMSG(VBACKUP$_JNLERR, l_jnl.spec, "is not written", ENOMEM, strerror(ENOMEM));
 		vbk$jnl_close(&l_jnl);
 
